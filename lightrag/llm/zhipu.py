@@ -26,6 +26,7 @@ from lightrag.exceptions import (
     ContentPolicyViolationError,
     EmptyTruncatedResponseError,
 )
+from lightrag.embedding_usage import report_embedding_usage
 from lightrag.llm_roles import apply_llm_timeout
 from lightrag.utils import (
     embedding_timeout,
@@ -182,8 +183,8 @@ async def zhipu_complete_if_cache(
       `<think>...</think>`.
     - `response_format`: forwarded as Zhipu's OpenAI-compatible structured
       output parameter when supplied by callers.
-    - `token_tracker`: optional token usage tracker, recorded from the
-      response's `usage` field.
+    - `token_tracker`: optional token usage tracker, including any reported
+      cached prompt tokens, recorded from the response's `usage` field.
     - Deprecated `keyword_extraction` and `entity_extraction` booleans are
       compatibility shims; when no explicit `response_format` is supplied,
       they are mapped to `{"type": "json_object"}`.
@@ -311,13 +312,16 @@ async def zhipu_complete_if_cache(
     # and response.usage is already populated at this point, regardless of
     # whether the response has a usable choice below.
     if token_tracker and getattr(response, "usage", None):
-        token_tracker.add_usage(
-            {
-                "prompt_tokens": getattr(response.usage, "prompt_tokens", 0),
-                "completion_tokens": getattr(response.usage, "completion_tokens", 0),
-                "total_tokens": getattr(response.usage, "total_tokens", 0),
-            }
-        )
+        token_counts = {
+            "prompt_tokens": getattr(response.usage, "prompt_tokens", 0),
+            "completion_tokens": getattr(response.usage, "completion_tokens", 0),
+            "total_tokens": getattr(response.usage, "total_tokens", 0),
+        }
+        details = getattr(response.usage, "prompt_tokens_details", None)
+        cached_tokens = getattr(details, "cached_tokens", None)
+        if cached_tokens is not None:
+            token_counts["cached_prompt_tokens"] = cached_tokens
+        token_tracker.add_usage(token_counts)
 
     if not response.choices:
         error_message = (
@@ -490,6 +494,7 @@ async def zhipu_embedding(
         # the outer await is cancelled. Stop before sending any remaining texts.
         with _build_client(ZhipuAiClient, api_key) as client:
             embeddings = []
+            prompt_tokens: list[int] = []
             for text in texts:
                 if cancelled.is_set():
                     break
@@ -503,6 +508,11 @@ async def zhipu_embedding(
                         **request_kwargs,
                     )
                     embeddings.append(response.data[0].embedding)
+                    reported = getattr(
+                        getattr(response, "usage", None), "prompt_tokens", None
+                    )
+                    if isinstance(reported, int):
+                        prompt_tokens.append(reported)
                 except Exception as e:
                     # Preserve SDK exception types for the retry decorator.
                     if _is_retryable_zhipu_error(e):
@@ -510,6 +520,14 @@ async def zhipu_embedding(
                     raise Exception(
                         f"Error calling ChatGLM Embedding API: {str(e)}"
                     ) from e
+            # For the embedding token counter check; a no-op unless one is
+            # running. Reported once, and only for a batch whose every text
+            # was embedded with usage: the retry decorator repeats the whole
+            # batch, so a per-text report would also count the texts of an
+            # abandoned attempt. This thread runs in a copy of the caller's
+            # context, so the report reaches its collector.
+            if len(prompt_tokens) == len(texts):
+                report_embedding_usage(sum(prompt_tokens))
             return np.array(embeddings)
 
     try:
