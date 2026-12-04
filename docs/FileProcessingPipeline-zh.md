@@ -680,7 +680,7 @@ chunker(tokenizer, content, chunk_token_size, **strategy_kwargs)   (分块时按
 
 - **单请求条目数**上限为 `EMBEDDING_BATCH_NUM`。其值必须不小于 `1`：它同时也是向量库写入的批大小，设为 `0` 或负数会在启动时被拒绝。
 - **同时在途的请求数**上限为 `EMBEDDING_FUNC_MAX_ASYNC`。这个上界的作用域是**单次分块调用**，不是整个部署——跨实例并发仍由既有的 Embedding 限流器负责。任一批失败后不再发起新批。
-- **单条滑窗的 token 长度**按 Embedding 函数声明的 `max_token_size` **尽力**截断。在 API server 路径下，该值优先取 `EMBEDDING_TOKEN_LIMIT`，未设置时则取 binding 自带的默认值——所有内置 binding 都声明了这个值（openai / azure_openai / ollama / jina / bedrock / lollms 为 `8192`，voyageai 为 `32000`，gemini 为 `2048`），因此不设 `EMBEDDING_TOKEN_LIMIT` **并不会**把预算交给 `CHUNK_V_SIZE`。只有当 `EmbeddingFunc` 自身未声明上限（`max_token_size=None` 或 `0`，仅直接调用 SDK 的场景可达）时，才回退到生效的 `CHUNK_V_SIZE`。"尽力"是字面意思：截断用的是 LightRAG 的通用 tokenizer，不保证等于 Embedding 模型的 tokenizer；而 provider 还可能在此之后改写输入（OpenAI 绑定会先拼接 document prefix，再执行自己的截断）。所以 `EMBEDDING_BATCH_NUM × 上限` 只是 LightRAG tokenizer 下的逻辑上界，**不是**对服务端实际收到多少 token 的承诺；provider 自身的原生截断（若有）独立生效。
+- **单条滑窗的 token 长度**按 Embedding 函数声明的 `max_token_size` **尽力**截断。在 API server 路径下，该值优先取 `EMBEDDING_TOKEN_LIMIT`，未设置时则取 binding 自带的默认值——所有内置 binding 都声明了这个值（openai / azure_openai / ollama / jina / bedrock / lollms 为 `8192`，voyageai 为 `32000`，gemini 为 `2048`），因此不设 `EMBEDDING_TOKEN_LIMIT` **并不会**把预算交给 `CHUNK_V_SIZE`。只有当 `EmbeddingFunc` 自身未声明上限（`max_token_size=None` 或 `0`，仅直接调用 SDK 的场景可达）时，才回退到生效的 `CHUNK_V_SIZE`。"尽力"是字面意思：配置了 `EMBEDDING_TOKENIZER` 时截断按该 Embedding 分词器计数（见 [Embedding 分词器](./LightRAG-API-Server-zh.md#embedding-分词器)），否则用通用 tokenizer，不保证等于 Embedding 模型的 tokenizer；而 provider 还可能在此之后改写输入（OpenAI 绑定会先拼接 document prefix，再执行自己的截断）。所以 `EMBEDDING_BATCH_NUM × 上限` 只是 LightRAG tokenizer 下的逻辑上界，**不是**对服务端实际收到多少 token 的承诺；provider 自身的原生截断（若有）独立生效。
 
 这里的截断不会丢失 chunk 内容：V 输出的分块是原文 span，超预算的滑窗只会让它参与的那一处边界距离判定降级。每篇文档最多一条聚合警告，报告有多少滑窗被截断。
 
@@ -875,7 +875,7 @@ __parsed__/<base>.docling_raw/
 
 ### 7.1 两条查重规则
 
-**规则一：文件名重复。** 只比对文件名本身（不含目录，也不含 workspace 路径），因此 `/data/a.pdf`、`inputs/a.pdf` 和 `a.pdf` 是同一个名字。比对前会先剥掉能识别的 `[引擎-选项]` hint，所以 `abc.docx`、`abc.[native].docx`、`abc.[native-iet].docx` 互相视为同名；无法识别的 hint 不剥离，`abc.[draft].docx` 仍是另一个名字。只要 `doc_status` 里已有同名记录，**无论它处于 `PENDING`、`PARSING`、`ANALYZING`、`PROCESSING`、`FAILED` 还是 `PROCESSED`**，本次都算重复。
+**规则一：文件名重复。** 只比对文件名本身（不含目录，也不含 workspace 路径），因此 `/data/a.pdf`、`inputs/a.pdf` 和 `a.pdf` 是同一个名字。比对前会先剥掉能识别的 `[引擎-选项]` hint，所以 `abc.docx`、`abc.[native].docx`、`abc.[native-iet].docx` 互相视为同名；无法识别的 hint 不剥离，`abc.[draft].docx` 仍是另一个名字。名字的两种 Unicode 写法，即预组合（NFC）和分解（NFD，macOS 客户端常发送这种）也视为同名：任一写法的 `école.txt` 都与另一种写法存储的记录重复。记录保留到达时的写法，与传入写法完全相同的记录优先匹配；已经存在的、只在写法上不同的两条记录保持原样。只要 `doc_status` 里已有同名记录，**无论它处于 `PENDING`、`PARSING`、`ANALYZING`、`PROCESSING`、`FAILED` 还是 `PROCESSED`**，本次都算重复。
 
 **规则二：内容重复。** 比对的是**抽取之后的正文**，不是原始文件的字节；使用 sidecar 的文档还会比对正文引用的本地图片。所以换个文件名、甚至换成另一种格式，只要抽出来的内容一致就算重复。取值口径按内容格式区分：
 
@@ -921,7 +921,7 @@ __parsed__/<base>.docling_raw/
 - **想用新内容替换同名文档**：先删除（`POST /documents/delete_document`，或 WebUI 文档列表里的删除对话框），再上传。上传永远不会覆盖已有记录。
 - **想清掉重复记录**：`dup-*` 记录、以及解析后被就地改成 `FAILED` 的那条原记录，都是**惰性记录**——没有正文内容，`/documents/scan` 与 `/documents/reprocess_failed` 都会跳过它们，既不会重跑，也不会再失败一次。要清掉只能显式删除；留着不管也不影响检索。
 - **只是想换引擎或换处理选项重跑同一份文件**：查重不是障碍，被冻结的配置才是——见 [§8.3](#83-出错后如何重试) 与 [§9.3](#93-分支-b已抽取)，这种情况必须删除后重新上传。
-- **`filename_conflict`（一名多记录）**：用 `GET /documents/source_conflicts` 列出冲突，`POST /documents/source_conflicts/repair` 指定要保留的 `primary_doc_id`（默认 dry-run，拿到 `candidate_count` / `fingerprint` 后回填提交；候选集有变动则返回 409），或离线执行 `python -m lightrag.tools.source_conflict_repair`。修好之后再扫描。
+- **`filename_conflict`（一名多记录）**：用 `GET /documents/source_conflicts` 列出冲突，`POST /documents/source_conflicts/repair` 指定要保留的 `primary_doc_id`（默认 dry-run，拿到 `candidate_count` / `fingerprint` 后回填提交；候选集有变动则返回 409），或离线执行 `python -m lightrag.tools.source_conflict_repair`。修好之后再扫描。如果没有记录以传入写法存储这个名字，却有两条记录以它的另外两种写法存储，本次会被拒绝为 `filename_conflict`，但上述工具按存储写法精确匹配，不会列出它们：请直接按 doc id 删除不需要的那条记录。
 
 ### 7.4 目录扫描的特殊处理
 
