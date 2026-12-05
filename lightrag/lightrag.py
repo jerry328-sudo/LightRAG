@@ -61,6 +61,7 @@ from lightrag.constants import (
     DEFAULT_QUERY_PRIORITY,
     DEFAULT_COSINE_THRESHOLD,
     DEFAULT_RELATED_CHUNK_NUMBER,
+    DEFAULT_ENABLE_RELATION_CANDIDATE_LIMIT,
     DEFAULT_KG_CHUNK_PICK_METHOD,
     DEFAULT_MIN_RERANK_SCORE,
     DEFAULT_SUMMARY_MAX_TOKENS,
@@ -360,8 +361,9 @@ def _default_admin_write_hold_seconds(embedding_timeout: float) -> float:
                                                                           -----
                                                                            115s
 
-    ``openai_embed`` retries three times (``stop_after_attempt(3)``) with a flat
-    4s ``wait_exponential(min=4)`` between attempts, and ``write_nx_graph``
+    ``openai_embed`` retries a transient error three times with a flat 4s
+    between attempts (a throughput 429 longer, but the embedding queue cancels
+    any call at 2 x EMBEDDING_TIMEOUT, inside this term), and ``write_nx_graph``
     serializes the WHOLE graph on every commit however small the edit was -- so
     both terms are floors the edit's own size cannot reduce. ``6x`` keeps
     ``6T >= 3T + 25`` for any ``T >= 9``, leaving the remainder as headroom for
@@ -1600,6 +1602,18 @@ class LightRAG(_RoleLLMMixin, _StorageMigrationMixin, _PipelineMixin):
 
     Declared at the end, away from ``entity_extraction_use_json``: field order is
     public API. See ``tests/test_dataclass_positional_compatibility.py``."""
+
+    enable_relation_candidate_limit: bool = field(
+        default=get_env_value(
+            "ENABLE_RELATION_CANDIDATE_LIMIT",
+            DEFAULT_ENABLE_RELATION_CANDIDATE_LIMIT,
+            bool,
+        )
+    )
+    """Bound the relations local retrieval reads from the graph storage.
+
+    See "Relation candidate limit" in docs/ProgramingWithCore.md. Declared at
+    the end because field order is public API."""
 
     def _mark_addon_params_dirty(self) -> None:
         self._addon_params_dirty = True
