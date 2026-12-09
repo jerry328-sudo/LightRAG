@@ -11,7 +11,8 @@ from urllib.parse import unquote, urlsplit
 from openai import AsyncOpenAI
 
 from . import store
-from .extract import extract_metadata
+from .doi import original_pdf_doi
+from .extract import MetadataResponseError, extract_metadata
 
 
 logger = logging.getLogger(__name__)
@@ -86,18 +87,24 @@ def openai_settings():
 async def handle_document(db, workspace, document, input_dir, complete, model):
     try:
         body = await asyncio.to_thread(parsed_text, document, input_dir)
-        metadata = await extract_metadata(body, complete)
+        doi = await asyncio.to_thread(original_pdf_doi, input_dir, document.get("source_file"))
+        metadata = await extract_metadata(body, complete, doi=doi)
         metadata["assessment_source"]["model"] = model
     except Exception as error:
         attempt = document["attempts"] + 1
         state = "failed" if attempt >= ATTEMPT_LIMIT else "pending"
         job = {"status": state, "attempts": attempt, "error": type(error).__name__}
+        if isinstance(error, MetadataResponseError):
+            job["error_detail"] = str(error)
         if state == "pending":
             job["after"] = int(time.time()) + 60 * 2 ** (attempt - 1)
         await store.finish_document(db, workspace, document, None, job)
         # Provider messages could contain material from the document.
         logger.warning(
-            "Metadata attempt %s for %s: %s", attempt, document["id"], job["error"]
+            "Metadata attempt %s for %s: %s",
+            attempt,
+            document["id"],
+            job.get("error_detail", job["error"]),
         )
         return
     saved = await store.finish_document(

@@ -7,10 +7,14 @@ from collections.abc import Awaitable, Callable, Iterator
 from datetime import date
 from typing import Any
 
+from .doi import DoiEvidence, parsed_title_doi
+
 
 Complete = Callable[[str, str], Awaitable[str]]
 DEFAULT_MAX_INPUT_BYTES = 48_000
-_MAX_RESULT_BYTES = 12_000
+_INTERMEDIATE_RESULT_BYTES = 12_000
+_FINAL_RESULT_BYTES = 24_000
+_MAX_RAW_RESULT_BYTES = 64_000
 _REDUCTION_FAN_IN = 3
 _HEADING = re.compile(rb"(?m)^#{1,6}[ \t]+")
 _PUBLISHED_DATE = re.compile(r"[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2})?)?")
@@ -43,14 +47,22 @@ Return applicable fields only. Omit anything unknown or unsupported. Never infer
 
 Fields:
 - document_type: one of {", ".join(sorted(DOCUMENT_TYPES))}; optional document_subtype.
-- title, contributors (ordered objects with name and optional role), published_date (YYYY, YYYY-MM or YYYY-MM-DD at known precision), publisher, identifiers (objects with type and value such as doi or isbn), source_urls, language, subjects, and a one-sentence summary.
+- title, contributors (ordered objects with name and optional role), published_date (YYYY, YYYY-MM or YYYY-MM-DD at known precision), publisher, identifiers (objects with type and value such as isbn), source_urls, language, subjects, and a one-sentence summary. The document DOI is verified separately, so omit it from identifiers.
 - type_details: type-specific facts (e.g. journal, volume, issue, page range, publication stage, book edition, standard version, effective date, dataset licence).
 - domain_details: discipline-specific structured facts (e.g. methods, studied systems, experimental conditions, datasets, validation, results). Keep measured findings separate from claims and extrapolations.
 - limitations: lists named author_stated, assessor_identified, and scope_limitations.
 - evidence: list objects with supports_field, claim, confidence (high, medium, low), evidence_type (direct or inferred), a short exact short_quote from the text, and source_location with page, section or figure_or_table if explicitly identifiable. Quote enough text to support the claimed field. Preserve the meaning and order of the source. Never invent a page or quotation. Use figure descriptions as secondary evidence.
 - overall_confidence (high, medium, low) and evidence_strength (strong, moderate, weak) are optional assessments. Give an evidence entry supporting each rating, with the reasons and a short original quote. For studies, consider methodology, coverage, controls, and independent validation. For other types, consider the provenance and support appropriate to that type. Leave ratings absent when evidence is insufficient. Never rate from venue, popularity or type alone.
 
-For stage 'section', extract only the supplied piece, omit overall ratings, and put concise observations useful for later synthesis in observations (a list of strings). For stage 'combine', reconcile all supplied records in order. Carry forward supported bibliographic facts, provenance, contradictory findings and assessment observations so another combination can use them; omit overall ratings. For 'full' and 'final', return the completed metadata. For 'final', reconcile every supplied result, supply evidence for any rating, and omit intermediate observations. Keep each response at most 12000 UTF-8 bytes, keeping quotes short and prioritizing evidence for distinct facts and uncertainty over repeated detail."""
+For stage 'section', extract only the supplied piece, omit overall ratings, and put concise observations useful for later synthesis in observations (a list of strings). For stage 'combine', reconcile all supplied records in order. Carry forward supported bibliographic facts, provenance, contradictory findings and assessment observations so another combination can use them; omit overall ratings. For 'full' and 'final', return the completed metadata. For 'final', reconcile every supplied result, supply evidence for any rating, and omit intermediate observations. Limit section and combine responses to {_INTERMEDIATE_RESULT_BYTES} UTF-8 bytes, and full and final responses to {_FINAL_RESULT_BYTES}. Keep quotes short and prioritize evidence for distinct facts and uncertainty over repeated detail."""
+
+
+class MetadataResponseError(ValueError):
+    """An unusable extraction result with a message safe for worker logs."""
+
+
+class _OutputBudgetExceeded(MetadataResponseError):
+    pass
 
 
 def _parts(text: str, max_bytes: int) -> Iterator[str]:
@@ -171,7 +183,7 @@ def _grounded_evidence(value: Any, source: str) -> list[dict[str, Any]]:
     return evidence
 
 
-def _normalize(record: dict[str, Any], text: str) -> dict[str, Any]:
+def _normalize(record: dict[str, Any], text: str, doi: DoiEvidence | None) -> dict[str, Any]:
     result: dict[str, Any] = {
         "review_status": "machine_assessed",
         "assessment_source": {"kind": "model"},
@@ -198,8 +210,16 @@ def _normalize(record: dict[str, Any], text: str) -> dict[str, Any]:
     result["identifiers"] = [
         item
         for item in _entries(record.get("identifiers"), required=("type", "value"))
-        if _appears_in_source(item["value"], source)
+        if item["type"].casefold() != "doi" and _appears_in_source(item["value"], source)
     ]
+    doi_evidence = doi or parsed_title_doi(text)
+    if doi_evidence:
+        result["identifiers"].append({"type": "doi", "value": doi_evidence.value})
+        result["field_sources"] = {
+            "identifiers": {
+                "doi": {"kind": doi_evidence.kind, "locator": doi_evidence.locator}
+            }
+        }
     result["source_urls"] = [
         url
         for url in _strings(record.get("source_urls"))
@@ -231,25 +251,57 @@ def _json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-async def _request(complete: Complete, stage: str, **payload: Any) -> dict[str, Any]:
-    raw = await complete(_SYSTEM_PROMPT, _json({"stage": stage, **payload}))
-    if not isinstance(raw, str) or len(raw.encode("utf-8")) > _MAX_RESULT_BYTES:
-        raise ValueError(
-            "metadata model response is missing or exceeds the output budget"
-        )
+def _parse_response(raw: str, stage: str, limit: int) -> dict[str, Any]:
+    invalid = f"{stage}: metadata model response is not a valid JSON object"
     try:
+        if not isinstance(raw, str):
+            raise ValueError
+        raw_size = len(raw.encode("utf-8"))
+        if raw_size > _MAX_RAW_RESULT_BYTES:
+            raise _OutputBudgetExceeded(
+                f"{stage}: raw metadata response exceeds the output budget ({raw_size} bytes)"
+            )
         result = json.loads(raw)
-        # Reject non-finite numbers and isolated surrogates in extension fields.
-        _json(result).encode("utf-8")
-        if isinstance(result, dict):
-            return _compact(result)
+        if not isinstance(result, dict):
+            raise ValueError
+        result = _compact(result)
+        # Measure the data sent to the next stage, independent of JSON whitespace.
+        size = len(_json(result).encode("utf-8"))
+    except _OutputBudgetExceeded:
+        raise
     except (ValueError, RecursionError):
-        raise ValueError("metadata model response is not a valid JSON object") from None
-    raise ValueError("metadata model response is not a valid JSON object")
+        raise MetadataResponseError(invalid) from None
+    if size > limit:
+        raise _OutputBudgetExceeded(
+            f"{stage}: metadata response exceeds the output budget ({size} > {limit} bytes)"
+        )
+    return result
+
+
+async def _request(complete: Complete, stage: str, **payload: Any) -> dict[str, Any]:
+    limit = _FINAL_RESULT_BYTES if stage in ("full", "final") else _INTERMEDIATE_RESULT_BYTES
+    location = f"{stage} {payload['part']}" if stage == "section" else stage
+    prompt = _json({"stage": stage, **payload})
+    raw = await complete(_SYSTEM_PROMPT, prompt)
+    try:
+        return _parse_response(raw, location, limit)
+    except _OutputBudgetExceeded:
+        # Retry this request only. Earlier sections have already been read.
+        concise = (
+            f"\n\nKeep your response below {limit // 2} UTF-8 bytes. Use compact JSON. "
+            "Preserve known bibliographic fields, main findings, limitations and "
+            "evidence needed for ratings. Remove repeated and secondary details."
+        )
+        raw = await complete(_SYSTEM_PROMPT + concise, prompt)
+        return _parse_response(raw, location, limit)
 
 
 async def extract_metadata(
-    text: str, complete: Complete, *, max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES
+    text: str,
+    complete: Complete,
+    *,
+    max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
+    doi: DoiEvidence | None = None,
 ) -> dict[str, Any]:
     """Read all parsed text and return a single, provenance-marked metadata record.
 
@@ -265,7 +317,7 @@ async def extract_metadata(
     if not text.strip():
         raise ValueError("cannot extract metadata from empty parsed text")
     if len(text.encode("utf-8")) <= max_input_bytes:
-        return _normalize(await _request(complete, "full", text=text), text)
+        return _normalize(await _request(complete, "full", text=text), text, doi)
 
     records = []
     for part_number, part in enumerate(_parts(text, max_input_bytes), start=1):
@@ -279,4 +331,4 @@ async def extract_metadata(
             else:
                 reduced.extend(group)
         records = reduced
-    return _normalize(await _request(complete, "final", records=records), text)
+    return _normalize(await _request(complete, "final", records=records), text, doi)

@@ -3,9 +3,11 @@
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from gateway import KNOWLEDGE_BASES
+
 READ, WRITE, ADMIN = "kb:read", "kb:write", "kb:admin"
 SCOPES = [READ, WRITE, ADMIN]
-KB_INPUT = {"type": "string", "enum": ["battery-life", "lead-acid"]}
+KB_INPUT = {"type": "string", "enum": list(KNOWLEDGE_BASES)}
 
 
 @dataclass(frozen=True)
