@@ -86,7 +86,9 @@ def openai_settings():
 async def handle_document(db, workspace, document, input_dir, complete, model):
     try:
         body = await asyncio.to_thread(parsed_text, document, input_dir)
-        metadata = await extract_metadata(body, complete)
+        metadata = await extract_metadata(
+            body, complete, source_file=document.get("source_file") or document.get("file_path", "")
+        )
         metadata["assessment_source"]["model"] = model
     except Exception as error:
         attempt = document["attempts"] + 1

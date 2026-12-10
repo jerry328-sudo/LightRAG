@@ -8,6 +8,8 @@ from functools import wraps
 
 import asyncpg
 
+from .front_matter import catalogue_preview
+
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +74,12 @@ def attach_document_metadata(storage):
                            SELECT jsonb_object_agg(key, value)
                            FROM jsonb_each(echem_document_metadata)
                            WHERE key = ANY($3::text[])
-                       ) AS document_metadata
+                       ) AS document_metadata,
+                       echem_document_metadata_job->>'status' AS catalogue_status
                      FROM lightrag_doc_status
                     WHERE workspace = $1 AND id = ANY($2)
-                      AND echem_document_metadata IS NOT NULL""",
+                      AND (echem_document_metadata IS NOT NULL
+                           OR echem_document_metadata_job IS NOT NULL)""",
                 [
                     storage.workspace,
                     [document_id for document_id, _ in documents],
@@ -88,7 +92,10 @@ def attach_document_metadata(storage):
             return documents, total
 
         metadata_by_id = {}
+        catalogue_status_by_id = {}
         for row in rows or ():
+            if row.get("catalogue_status"):
+                catalogue_status_by_id[row["id"]] = row["catalogue_status"]
             metadata = row["document_metadata"]
             if isinstance(metadata, str):
                 metadata = json.loads(metadata)
@@ -99,12 +106,18 @@ def attach_document_metadata(storage):
 
         result = []
         for document_id, document in documents:
-            if document_id in metadata_by_id:
+            record = metadata_by_id.get(document_id, {})
+            job = catalogue_status_by_id.get(document_id)
+            fallback = getattr(document, "content_summary", "")
+            preview = catalogue_preview(getattr(document, "file_path", ""), fallback, record, job)
+            if record or job or preview != fallback:
                 document = copy.copy(document)
-                document.metadata = {
-                    **(document.metadata or {}),
-                    "document_metadata": metadata_by_id[document_id],
-                }
+                document.content_summary = preview
+                document.metadata = dict(document.metadata or {})
+                if record:
+                    document.metadata["document_metadata"] = record
+                if job:
+                    document.metadata["document_metadata_status"] = job
             result.append((document_id, document))
         return result, total
 

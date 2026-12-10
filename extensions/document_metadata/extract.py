@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable, Iterator
 from datetime import date
 from typing import Any
 
+from extensions.document_metadata.front_matter import format_profile, priority_front_matter
+
 
 Complete = Callable[[str, str], Awaitable[str]]
 DEFAULT_MAX_INPUT_BYTES = 48_000
@@ -248,8 +250,40 @@ async def _request(complete: Complete, stage: str, **payload: Any) -> dict[str, 
     raise ValueError("metadata model response is not a valid JSON object")
 
 
+def _apply_front_matter(record, text, profile, evidence):
+    result = _normalize(record, text)
+    if not evidence:
+        return result
+    for field in ("title", "document_type", "document_subtype", "published_date"):
+        if field in evidence:
+            result[field] = evidence[field]
+    if "published_date" not in evidence:
+        # Defence, filing and effective dates are not publication dates.
+        result.pop("published_date", None)
+    if profile == "standard":
+        result.pop("identifiers", None)
+        if "identifiers" in evidence:
+            result["identifiers"] = evidence["identifiers"]
+        details = result.get("type_details", {}).copy()
+        details.pop("effective_date", None)
+        details.update(evidence["type_details"])
+        if details:
+            result["type_details"] = details
+        else:
+            result.pop("type_details", None)
+    if "contributors" in evidence:
+        verified = evidence["contributors"]
+        names = {v["name"] for v in verified}
+        result["contributors"] = verified + [
+            v for v in result.get("contributors", [])
+            if v.get("role") in ("supervisor", "advisor", "指导教师", "导师") and v["name"] not in names
+        ]
+    return result
+
+
 async def extract_metadata(
-    text: str, complete: Complete, *, max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES
+    text: str, complete: Complete, *, max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
+    source_file: str = "",
 ) -> dict[str, Any]:
     """Read all parsed text and return a single, provenance-marked metadata record.
 
@@ -264,8 +298,25 @@ async def extract_metadata(
         )
     if not text.strip():
         raise ValueError("cannot extract metadata from empty parsed text")
+    profile, evidence = format_profile(text, source_file)
+    editorial = {}
+    if profile:
+        editorial = {
+            "document_profile": profile,
+            "front_matter_priority": priority_front_matter(text, profile),
+            "catalogue_rule": (
+                "Use the formal title page and the author's Chinese abstract. "
+                "Summarize the author's study in Chinese, not a declaration or table "
+                "of contents. Do not use a defence date as the publication date."
+                if profile == "thesis"
+                else "Use the standard cover and foreword. Keep edition, publication, "
+                "effective dates and amendments distinct. Ignore cited standards, "
+                "and do not summarize copyright, ordering or legal boilerplate."
+            ),
+        }
     if len(text.encode("utf-8")) <= max_input_bytes:
-        return _normalize(await _request(complete, "full", text=text), text)
+        record = await _request(complete, "full", text=text, **editorial)
+        return _apply_front_matter(record, text, profile, evidence)
 
     records = []
     for part_number, part in enumerate(_parts(text, max_input_bytes), start=1):
@@ -279,4 +330,5 @@ async def extract_metadata(
             else:
                 reduced.extend(group)
         records = reduced
-    return _normalize(await _request(complete, "final", records=records), text)
+    record = await _request(complete, "final", records=records, **editorial)
+    return _apply_front_matter(record, text, profile, evidence)

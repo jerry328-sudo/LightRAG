@@ -79,3 +79,28 @@ async def test_extension_read_failure_still_serves_original_page():
     query.assert_awaited_once()
     assert documents == [("doc-2", original)]
     assert total == 1
+
+@pytest.mark.asyncio
+async def test_page_keeps_index_status_and_pending_catalogue_separate():
+    original = SimpleNamespace(
+        content_summary="bad OCR from cover",
+        file_path="2024-王明-电极材料研究.pdf",
+        status="processed",
+        metadata={"parse_engine": "mathpix"},
+    )
+    query = AsyncMock(return_value=[
+        {"id": "doc-1", "document_metadata": None, "catalogue_status": "pending"}
+    ])
+    storage = SimpleNamespace(
+        workspace="leadacid",
+        get_docs_paginated=AsyncMock(return_value=([("doc-1", original)], 1)),
+        db=SimpleNamespace(query=query),
+    )
+    attach_document_metadata(storage)
+    page, _ = await storage.get_docs_paginated()
+    shown = page[0][1]
+    assert shown.status == "processed"
+    assert shown.metadata["document_metadata_status"] == "pending"
+    assert "电极材料研究" in shown.content_summary
+    assert original.content_summary == "bad OCR from cover"
+    assert "document_metadata_status" not in original.metadata
