@@ -7268,7 +7268,22 @@ class _PipelineMixin:
                     # and drop the TruncatedResponse marker the cache guards
                     # below need to observe.
                     text = raw if isinstance(raw, str) else str(raw)
-                    return validate_result(_json_extract(text)), text, fresh
+                    if "\x00" in text:
+                        raise _MMJSONConformanceError(f"{prefix}: NUL in raw response")
+                    parsed = _json_extract(text)
+
+                    def _has_nul(value):
+                        if isinstance(value, str):
+                            return "\x00" in value
+                        if isinstance(value, dict):
+                            return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+                        if isinstance(value, list):
+                            return any(_has_nul(v) for v in value)
+                        return False
+
+                    if _has_nul(parsed):
+                        raise _MMJSONConformanceError(f"{prefix}: NUL in decoded response")
+                    return validate_result(parsed), text, fresh
 
                 use_cached_response = cached is not None
                 first_text = (
@@ -7715,6 +7730,14 @@ class _PipelineMixin:
 
                     prompt = await run_in_chunking_executor(_cap_extract_prompt, prompt)
 
+                if "\x00" in prompt:
+                    # Do not mutate the source sidecar; sanitize the analysis prompt only.
+                    logger.warning(
+                        "[analyze_multimodal] %s/%s: NUL in source prompt normalized",
+                        kind, item_id,
+                    )
+                    prompt = prompt.replace("\x00", " ")
+
                 args_hash = compute_args_hash(
                     prompt,
                     "",
@@ -7756,7 +7779,9 @@ class _PipelineMixin:
                         kind,
                         item_id,
                         parsed,
-                        equation_fallback=content_text if kind == "equation" else None,
+                        equation_fallback=(
+                            content_text.replace("\x00", " ") if kind == "equation" else None
+                        ),
                     ),
                 )
                 result_obj: dict[str, Any] = {

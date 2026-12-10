@@ -2537,3 +2537,32 @@ async def test_analyze_rewrite_keeps_lf_line_endings(
         assert b"\r\n" not in raw, "analyze rewrote the sidecar with CRLF"
     finally:
         await rag.finalize_storages()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoded", [False, True])
+async def test_equation_nul_response_retried_before_cache_write(tmp_path, encoded):
+    calls = []
+
+    async def extract_func(prompt, **kwargs):
+        calls.append(prompt)
+        valid = {"name": "sample", "description": "valid", "equation": "x = 1"}
+        if len(calls) == 1:
+            valid["description"] = "inva\x00lid"
+            raw = json.dumps(valid)
+            return raw if encoded else raw.replace(r"\u0000", "\x00")
+        return json.dumps(valid)
+
+    rag = _build_rag(tmp_path, vlm_func=_make_vlm_mock([]), extract_func=extract_func)
+    await rag.initialize_storages()
+    try:
+        doc_id, parsed, sidecar = _write_equation_fixture(tmp_path, "x\x00 = 1")
+        await rag.analyze_multimodal(
+            doc_id=doc_id, file_path="fixture.pdf", parsed_data=parsed, process_options="e"
+        )
+        item = json.loads(sidecar.read_text())["equations"]["eq-001"]
+        assert len(calls) == 2
+        assert all("\x00" not in prompt for prompt in calls)
+        assert item["content"] == "x\x00 = 1"
+        assert item["llm_analyze_result"]["description"] == "valid"
+    finally:
+        await rag.finalize_storages()
