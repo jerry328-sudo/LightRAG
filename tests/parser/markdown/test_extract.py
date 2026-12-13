@@ -658,6 +658,29 @@ def test_html_table_ignores_quotes_inside_comments():
     assert ex.blocks[0]["content"].endswith(" tail")
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        # A </table> inside an inert <template> closes no table.
+        "<table><tr><td><template></table></template></td></tr></table>",
+        # A <table> inside one opens no nested table, so the outer one still
+        # closes at its own </table> instead of staying open forever.
+        "<table><tr><td><template><table></template></td></tr></table>",
+        # The </table> follows an inner </template> but is still inside the
+        # outer one: only a depth counter keeps it inert.
+        "<table><tr><td><template><template>x</template></table></template>"
+        "</td></tr></table>",
+    ],
+    ids=["inert-close", "inert-open", "nested-template"],
+)
+def test_html_table_ignores_tags_inside_inert_template(html):
+    ex = _extract(html + " tail")
+
+    (table,) = ex.tables.values()
+    assert table["html"] == html
+    assert ex.blocks[0]["content"].endswith(" tail")
+
+
 def test_html_table_processes_inline_image_in_trailing_text():
     resolver = _StubResolver()
     ex = extract_markdown(
@@ -848,11 +871,17 @@ def test_html_table_ignores_comment_marker_inside_rcdata(tag: str):
 
 
 def test_block_equation_single_and_multiline():
-    md = "$$ E = mc^2 $$\n\ntext\n\n$$\n\\sum x\n$$\n"
+    # The tilde line is LaTeX spacing, not a fence: it stays equation body.
+    md = (
+        "$$ E = mc^2 $$\n\ntext\n\n$$\n\\sum x\n$$\n\n"
+        "$$\na &= b \\\\\n~~~~&= c\n$$\n\n# Next\n"
+    )
     ex = _extract(md)
     latexes = list(ex.equations.values())
     assert "E = mc^2" in latexes
     assert "\\sum x" in latexes
+    assert "a &= b \\\\\n~~~~&= c" in latexes
+    assert ex.blocks[-1]["content"] == "# Next"
 
 
 def test_inline_dollar_not_recognized_as_equation():
@@ -868,10 +897,21 @@ def test_display_math_followed_by_prose_does_not_open_a_block():
     assert list(ex.equations.values()) == ["p = mv"]
 
 
-def test_unclosed_block_equation_is_plain_text():
-    ex = _extract("$$\nE = mc^2\nno closing")
+@pytest.mark.parametrize(
+    "md",
+    [
+        "$$\nE = mc^2\nno closing",
+        # A closing fence after the `$$` opener: the fence must open, not be
+        # consumed as equation body that closes on the `$$` inside it.
+        "$$ orphan\n\n```text\n$$\n```\n",
+    ],
+    ids=["no-closing", "fence-before-closing"],
+)
+def test_unclosed_block_equation_is_plain_text(md):
+    ex = _extract(md)
+
     assert not ex.equations
-    assert "$$" in ex.blocks[0]["content"]
+    assert ex.blocks[0]["content"] == md.strip()
 
 
 def test_inline_image_local_and_external_and_dedup():
