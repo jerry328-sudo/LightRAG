@@ -119,3 +119,59 @@ async def test_invalid_model_output_is_reported_for_retry(response):
 
     with pytest.raises(ValueError, match="not a valid JSON object"):
         await extract_metadata("# Parsed contents", complete)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spaced_section", [False, True])
+async def test_multisection_extraction_accepts_larger_final_record(spaced_section):
+    stages = []
+    finding = "结果" * 2300
+
+    async def complete(system, user):
+        stage = json.loads(user)["stage"]
+        stages.append(stage)
+        if stage == "section":
+            return (" " * 13_000 if spaced_section else "") + '{"observations":["Recorded measurement"]}'
+        return json.dumps({"domain_details": {"finding": finding}}, ensure_ascii=False)
+
+    metadata = await extract_metadata("First measurement. Second measurement.", complete, max_input_bytes=20)
+    assert stages == ["section", "section", "final"]
+    assert metadata["domain_details"] == {"finding": finding}
+
+
+@pytest.mark.asyncio
+async def test_oversized_final_response_retries_only_the_final_request():
+    calls = []
+
+    async def complete(system, user):
+        request = json.loads(user)
+        calls.append((request, system))
+        if request["stage"] == "section":
+            return json.dumps({"observations": [request["text"]]})
+        if len(calls) == 3:
+            return json.dumps({"summary": "x" * 25_000})
+        return json.dumps({"summary": "Final synthesis"})
+
+    metadata = await extract_metadata("First measurement. Second measurement.", complete, max_input_bytes=20)
+    assert [request["stage"] for request, _ in calls] == ["section", "section", "final", "final"]
+    assert calls[2][0] == calls[3][0]
+    assert "Keep your response below 12000 UTF-8 bytes" in calls[3][1]
+    assert metadata["summary"] == "Final synthesis"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title_doi", [True, False])
+async def test_doi_uses_parsed_front_matter_and_discards_cited_dois(title_doi):
+    body = "# Battery catalogue\n"
+    if title_doi:
+        body += "DOI: 10.9876/Article.123\n"
+    body += "# Abstract\nMeasurements from the study.\n# References\nDOI: 10.1234/cited.456"
+
+    async def complete(system, user):
+        return '{"identifiers":[{"type":"DOI","value":"10.1234/cited.456"}]}'
+
+    metadata = await extract_metadata(body, complete)
+    expected = [{"type": "doi", "value": "10.9876/article.123"}] if title_doi else None
+    assert metadata.get("identifiers") == expected
+    if title_doi:
+        assert metadata["field_sources"]["identifiers"]["doi"]["kind"] == "parsed_title_page"

@@ -26,6 +26,8 @@ async def next_document(db, workspace):
     return await db.fetchrow(
         """SELECT s.id, s.file_path, s.created_at, d.content_hash, d.content,
                   d.parse_format, d.sidecar_location,
+                  COALESCE(NULLIF(s.metadata->>'source_file', ''),
+                           NULLIF(s.metadata->>'source_file_name', ''), s.file_path) AS source_file,
                   COALESCE((s.echem_document_metadata_job->>'attempts')::int, 0) AS attempts
              FROM lightrag_doc_status s
              JOIN lightrag_doc_full d USING (workspace, id)

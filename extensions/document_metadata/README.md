@@ -8,6 +8,9 @@ the two workspaces. It reads completed parsing output once a PDF reaches
 `processing` or `processed`. Existing rows are excluded from model extraction
 when the migration first adds the columns. A job interrupted before writing a
 result remains pending. A failed extraction can be requeued independently.
+DOI extraction checks the original PDF's article metadata and first page before
+checking explicit DOI lines in parsed front matter. PDF inspection uses
+`pdfinfo` and `pdftotext` from Poppler, and `prlimit` from util-linux.
 
 Use the deployment Python and the workspace's existing `.env`. From the project
 root, `python -m extensions.document_metadata --env PATH show DOC_ID` displays
