@@ -91,6 +91,17 @@ FILE_INPUT = {
     "additionalProperties": False,
 }
 
+WAIT_FIELDS = {
+    "wait": {"type": "boolean", "default": False, "description": "Poll until indexing succeeds or fails. On timeout, use the returned track_id to check again without re-uploading."},
+    "wait_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 20, "default": 15, "description": "Maximum time to poll for indexing; does not include uploading the files."},
+}
+MAX_BATCH_FILES = 10
+SCOPED_DOC_IDS = {
+    "type": "array", "items": {"type": "string", "minLength": 1},
+    "minItems": 1, "maxItems": 1000,
+    "description": "Search only within these processed document IDs, in this knowledge base. Empty selection is an error.",
+}
+
 OLLAMA_INPUT = {
     "model": {"type": "string"},
     "stream": {"type": "boolean", "default": False},
@@ -133,8 +144,12 @@ def _tool_schema(openapi, operation):
             required.append(name)
     request = details.get("requestBody", {})
     if operation.name == "upload_document":
-        properties["file"] = FILE_INPUT
-        required.append("file")
+        properties.update({
+            "file": FILE_INPUT,
+            "files": {"type": "array", "items": FILE_INPUT, "minItems": 1,
+                      "maxItems": MAX_BATCH_FILES},
+            **WAIT_FIELDS,
+        })
     elif "application/json" in request.get("content", {}):
         properties["body"] = resolve(request["content"]["application/json"]["schema"])
         if request.get("required"):
@@ -158,12 +173,16 @@ def _tool_schema(openapi, operation):
             "required": ["model", field],
         }
         required.append("body")
+    if operation.name == "get_document_status":
+        properties.update(WAIT_FIELDS)
     schema = {
         "type": "object",
         "properties": properties,
         "required": required,
         "additionalProperties": False,
     }
+    if operation.name == "upload_document":
+        schema["oneOf"] = [{"required": ["file"]}, {"required": ["files"]}]
     if definitions:
         schema["$defs"] = definitions
     return schema
@@ -186,14 +205,14 @@ def load_contract(openapi):
 
 def upstream_request(operation, arguments):
     path = operation.path
-    for key in arguments.keys() - {"kb", "body", "file"}:
+    for key in arguments.keys() - {"kb", "body", "file", "files", "wait", "wait_timeout_seconds"}:
         placeholder = "{" + key + "}"
         if placeholder in path:
             path = path.replace(placeholder, quote(str(arguments[key]), safe=""))
     query = {
         key: value
         for key, value in arguments.items()
-        if key not in {"kb", "body", "file"} and value is not None
+        if key not in {"kb", "body", "file", "files", "wait", "wait_timeout_seconds"} and value is not None
         and "{" + key + "}" not in operation.path
     }
     return path, query

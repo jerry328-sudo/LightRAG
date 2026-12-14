@@ -31,7 +31,7 @@ from starlette.routing import Route
 
 from auth import CLAUDE_CALLBACK, OAuthProvider, Records, new_secret
 from gateway import GatewayError, KNOWLEDGE_BASES, LightRAGGateway
-from operations import ADMIN, KB_INPUT, OPERATIONS, READ, SCOPES, WRITE, load_contract, upstream_request
+from operations import ADMIN, KB_INPUT, OPERATIONS, READ, SCOPES, WRITE, SCOPED_DOC_IDS, load_contract, upstream_request
 from web import HEADERS, credentials, page
 
 LOG = logging.getLogger("echem_kb_mcp")
@@ -75,6 +75,19 @@ def tool_descriptor(name, description, schema, scope=READ, destructive=False, ex
     )
 
 
+def scoped_query(body):
+    if not isinstance(body, dict) or body.get("doc_ids") is None:
+        return body
+    ids = body["doc_ids"]
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(
+        not isinstance(value, str) or not value.strip() for value in ids
+    ):
+        raise GatewayError(400, "Provide one to 1000 non-empty document IDs.")
+    if body.get("mode", "naive") != "naive":
+        raise GatewayError(400, "Document-scoped retrieval requires mode=naive.")
+    return {**body, "mode": "naive"}
+
+
 def browser_cookie(response, key, value, age):
     response.set_cookie(key, value, secure=True, httponly=True, samesite="lax", path="/mcp/", max_age=age)
     return response
@@ -108,6 +121,7 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
         ),
     )
     tool_list = []
+    query_fields = set()
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -119,15 +133,25 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
                 specs.append(reply.json())
             openapi, *other_specs = specs
             contract = load_contract(openapi)
+            query_contract = contract.get("retrieve_kb_data", {})
+            body_schema = query_contract.get("properties", {}).get("body", {})
+            ref = body_schema.get("$ref", "")
+            if ref.startswith("#/$defs/"):
+                body_schema = query_contract.get("$defs", {}).get(ref.removeprefix("#/$defs/"), {})
+            query_fields.update(body_schema.get("properties", {}))
             if any(load_contract(spec) != contract for spec in other_specs):
                 raise RuntimeError("LightRAG instances have different MCP input contracts.")
             for op in OPERATIONS:
                 description = openapi["paths"][op.path][op.method]["summary"]
+                if op.name == "upload_document":
+                    description += ". Supply one file or a batch of up to ten ChatGPT attachments. Set wait to poll for indexing."
+                if op.name == "get_document_status":
+                    description += ". Set wait to poll for the final indexing status."
                 if op.confirm:
                     description += ". Requires a separate approval in the browser."
                 tool_list.append(tool_descriptor(
                     op.name, description, contract[op.name], op.scope, op.destructive,
-                    {"openai/fileParams": ["file"]} if op.name == "upload_document" else None,
+                    {"openai/fileParams": ["file", "files"]} if op.name == "upload_document" else None,
                 ))
             tool_list.extend([
                 tool_descriptor("search", "Search all connected knowledge bases for citable source excerpts.", {
@@ -136,9 +160,9 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
                 }),
                 tool_descriptor("search_kb", (
                     "Search a single knowledge base for citable source excerpts. "
-                    "Image hits include document_id and image_id for get_document_image."
+                    "Image hits include document_id and image_id for get_document_image. Optional doc_ids restrict semantic retrieval to those documents."
                 ), {
-                    "type": "object", "properties": {"query": QUERY_INPUT, "kb": KB_INPUT},
+                    "type": "object", "properties": {"query": QUERY_INPUT, "kb": KB_INPUT, **({"doc_ids": SCOPED_DOC_IDS} if "doc_ids" in query_fields else {})},
                     "required": ["query", "kb"], "additionalProperties": False,
                 }),
                 tool_descriptor("fetch", (
@@ -160,24 +184,43 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
     async def list_tools():
         return tool_list
 
+    def validate_query_features(body):
+        if isinstance(body, dict):
+            for field in ("doc_ids", "include_retrieval_diagnostics"):
+                if body.get(field) is not None and field not in query_fields:
+                    raise GatewayError(409, f"The running LightRAG does not support {field}.")
+        return scoped_query(body)
+
     async def run_operation(op, arguments):
         kb = arguments["kb"]
         if op.name == "upload_document":
-            return await gateway.upload(kb, arguments["file"])
+            return await gateway.upload_request(kb, arguments)
         path, query = upstream_request(op, arguments)
-        return await gateway.request(kb, op.method, path, body=arguments.get("body"), query=query)
+        if op.name == "get_document_status" and arguments.get("wait"):
+            return await gateway.wait_for_document(kb, arguments["track_id"], arguments)
+        body = arguments.get("body")
+        if op.name in {"ask_kb", "ask_kb_stream", "retrieve_kb_data"}:
+            if op.name != "retrieve_kb_data" and isinstance(body, dict) and body.get("include_retrieval_diagnostics"):
+                raise GatewayError(400, "Use retrieve_kb_data for retrieval diagnostics.")
+            body = validate_query_features(body)
+        return await gateway.request(kb, op.method, path, body=body, query=query)
 
-    async def search_one(kb, query):
+    async def search_one(kb, args):
         result = await gateway.request(
             kb, "post", "/query/data",
-            body={"query": query, "mode": "mix", "top_k": 12, "chunk_top_k": 5},
+            body=validate_query_features({
+                "query": args["query"], "top_k": 12, "chunk_top_k": 5,
+                **({"doc_ids": args["doc_ids"]} if "doc_ids" in args else {"mode": "mix"}),
+            }),
         )
+        if "doc_ids" in args and result.get("status") == "failure":
+            raise GatewayError(400, result.get("message") or "Scoped retrieval returned no evidence.")
         return result.get("data", {}).get("chunks", [])[:5]
 
     async def source_search(args, subject):
         targets = [args["kb"]] if "kb" in args else list(KNOWLEDGE_BASES)
         responses = await asyncio.gather(
-            *(search_one(kb, args["query"]) for kb in targets), return_exceptions=True,
+            *(search_one(kb, args) for kb in targets), return_exceptions=True,
         )
         hits, errors = [], {}
         for kb, response in zip(targets, responses, strict=True):

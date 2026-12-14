@@ -1,10 +1,11 @@
 """Requests to the existing LightRAG instances and ChatGPT attachment transfer."""
 
+import asyncio
 import base64
 import json
 import tempfile
 from pathlib import PurePath
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -100,6 +101,80 @@ class LightRAGGateway:
         if path.startswith("/ui/customization/assets/"):
             return {"content_type": content_type, "data_base64": base64.b64encode(buffer).decode("ascii")}
         raise GatewayError(502, "LightRAG returned an unexpected content type.")
+
+    async def wait_for_document(self, kb, track_id, options):
+        timeout = options.get("wait_timeout_seconds", 15)
+        if type(timeout) is not int or not 1 <= timeout <= 20:
+            raise GatewayError(400, "wait_timeout_seconds must be between 1 and 20.")
+        path = "/documents/track_status/" + quote(track_id, safe="")
+        latest = {"track_id": track_id}
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    latest = await self.request(kb, "get", path)
+                    docs = latest.get("documents") or []
+                    states = {doc.get("status") for doc in docs}
+                    if states and states <= {"processed", "failed"}:
+                        outcome = "failed" if "failed" in states else "processed"
+                        return {**latest, "wait_status": outcome}
+                    await asyncio.sleep(1)
+        except TimeoutError:
+            return {**latest, "wait_status": "timed_out"}
+
+    async def upload_request(self, kb, options):
+        from operations import MAX_BATCH_FILES
+
+        single = "file" in options
+        if single == ("files" in options):
+            raise GatewayError(400, "Provide exactly one of file or files.")
+        wait = options.get("wait", False)
+        timeout = options.get("wait_timeout_seconds", 15)
+        if type(timeout) is not int or not 1 <= timeout <= 20:
+            raise GatewayError(400, "wait_timeout_seconds must be between 1 and 20.")
+        if single and not wait:
+            return await self.upload(kb, options["file"])
+        files = [options["file"]] if single else options["files"]
+        if not isinstance(files, list) or not 1 <= len(files) <= MAX_BATCH_FILES:
+            raise GatewayError(400, f"Provide 1 to {MAX_BATCH_FILES} attachments.")
+        transfers = asyncio.Semaphore(2)
+
+        async def submit(index, attachment):
+            entry = {"index": index, "file_name": attachment.get("file_name"),
+                     "file_id": attachment.get("file_id")}
+            try:
+                async with transfers:
+                    receipt = await self.upload(kb, attachment)
+            except GatewayError as error:
+                if single:
+                    raise
+                return {**entry, "status": "upload_error",
+                        "http_status": error.status, "error": str(error)}
+            return {**entry, **receipt}
+
+        async def poll(entry):
+            track_id = entry.get("track_id")
+            if entry.get("status") != "success" or not track_id:
+                return entry
+            try:
+                state = await self.wait_for_document(kb, track_id, options)
+            except GatewayError as error:
+                return {**entry, "wait_status": "status_error",
+                        "wait_error": str(error), "wait_http_status": error.status}
+            return {**entry, "wait_status": state["wait_status"], "index_status": state}
+
+        entries = await asyncio.gather(*(submit(i, f) for i, f in enumerate(files)))
+        if wait:
+            entries = await asyncio.gather(*(poll(entry) for entry in entries))
+        if single:
+            entry = entries[0]
+            return {k: v for k, v in entry.items() if k not in {"index", "file_name", "file_id"}}
+        accepted = sum(entry.get("status") == "success" for entry in entries)
+        indexed = sum(entry.get("wait_status") == "processed" for entry in entries)
+        status = "success" if (indexed if wait else accepted) == len(entries) else (
+            "partial_success" if accepted else "failure"
+        )
+        return {"status": status, "files": entries, "accepted_count": accepted,
+                **({"indexed_count": indexed} if wait else {})}
 
     async def upload(self, kb, file):
         url = urlsplit(file["download_url"])
