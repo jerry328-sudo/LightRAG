@@ -11,6 +11,7 @@ import httpx
 KNOWLEDGE_BASES = {
     "battery-life": "http://127.0.0.1:9621/battery-life",
     "lead-acid": "http://127.0.0.1:9622/lead-acid",
+    "ml-papers": "http://127.0.0.1:9624/ml-papers",
 }
 MAX_UPLOAD = 100 * 1024 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024

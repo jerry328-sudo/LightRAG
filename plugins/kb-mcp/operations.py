@@ -3,9 +3,11 @@
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from gateway import KNOWLEDGE_BASES
+
 READ, WRITE, ADMIN = "kb:read", "kb:write", "kb:admin"
 SCOPES = [READ, WRITE, ADMIN]
-KB_INPUT = {"type": "string", "enum": ["battery-life", "lead-acid"]}
+KB_INPUT = {"type": "string", "enum": list(KNOWLEDGE_BASES)}
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,16 @@ OPERATIONS = (
 
 # Login is bound to the browser authorization flow. The model never handles passwords.
 OAUTH_OPERATION = ("post", "/login")
+
+# Known LightRAG routes served by the Web UI or its administrative API.
+# Recognize them in OpenAPI, but never publish them as MCP tools.
+OPTIONAL_NON_MCP_OPERATIONS = frozenset({
+    ("get", "/webui"),
+    ("get", "/webui/"),
+    ("get", "/workspace"),
+    ("get", "/workspace/"),
+    ("delete", "/documents/query_cache"),
+})
 
 FILE_INPUT = {
     "type": "object",
@@ -165,8 +177,10 @@ def load_contract(openapi):
         for method in methods
         if method in {"get", "post", "put", "delete", "patch", "head", "options"}
     }
-    if expected != advertised:
-        raise ValueError(f"LightRAG API changed. Missing: {expected - advertised}. New: {advertised - expected}.")
+    missing = expected - advertised
+    unknown = advertised - expected - OPTIONAL_NON_MCP_OPERATIONS
+    if missing or unknown:
+        raise ValueError(f"LightRAG API changed. Missing: {missing}. New: {unknown}.")
     return {op.name: _tool_schema(openapi, op) for op in OPERATIONS}
 
 

@@ -1,4 +1,4 @@
-"""Streamable HTTP MCP service for the two deployed LightRAG instances."""
+"""Streamable HTTP MCP service for the deployed LightRAG instances."""
 
 import asyncio
 import json
@@ -35,7 +35,11 @@ from operations import ADMIN, KB_INPUT, OPERATIONS, READ, SCOPES, WRITE, load_co
 from web import HEADERS, credentials, page
 
 LOG = logging.getLogger("echem_kb_mcp")
-TITLES = {"battery-life": "电池寿命预测", "lead-acid": "铅酸电池"}
+TITLES = {
+    "battery-life": "电池寿命预测",
+    "lead-acid": "铅酸电池",
+    "ml-papers": "机器学习补充文献库",
+}
 SCOPE_LABELS = {READ: "查询文档和图谱", WRITE: "上传、修改和删除资料", ADMIN: "修复、强制恢复和清空知识库"}
 TICKET_COOKIE = "__Secure-echem-mcp-ticket"
 BROWSER_COOKIE = "__Secure-echem-mcp-browser"
@@ -113,10 +117,10 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
                 reply = await client.get(endpoint + "/openapi.json", timeout=10)
                 reply.raise_for_status()
                 specs.append(reply.json())
-            contract = load_contract(specs[0])
-            if load_contract(specs[1]) != contract:
+            openapi, *other_specs = specs
+            contract = load_contract(openapi)
+            if any(load_contract(spec) != contract for spec in other_specs):
                 raise RuntimeError("LightRAG instances have different MCP input contracts.")
-            openapi = specs[0]
             for op in OPERATIONS:
                 description = openapi["paths"][op.path][op.method]["summary"]
                 if op.confirm:
@@ -126,7 +130,7 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
                     {"openai/fileParams": ["file"]} if op.name == "upload_document" else None,
                 ))
             tool_list.extend([
-                tool_descriptor("search", "Search both knowledge bases for citable source excerpts.", {
+                tool_descriptor("search", "Search all connected knowledge bases for citable source excerpts.", {
                     "type": "object", "properties": {"query": QUERY_INPUT},
                     "required": ["query"], "additionalProperties": False,
                 }),
@@ -292,7 +296,7 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
             client_name = "Claude" if callback == CLAUDE_CALLBACK else "ChatGPT"
             response = credentials(
                 "授权连接 Echem 知识库",
-                f"<p>你正在连接 {client_name}。许可范围为{escape(scopes)}，适用于两个知识库。</p>",
+                f"<p>你正在连接 {client_name}。许可范围为{escape(scopes)}，适用于全部知识库。</p>",
                 ticket, "/mcp/consent?ticket=" + ticket, "登录并授权",
                 callback_origin=f"{callback_url.scheme}://{callback_url.netloc}",
             )
