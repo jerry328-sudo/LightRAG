@@ -182,10 +182,11 @@ def test_paragraph_drops_comment_markers_but_keeps_surrounding_text() -> None:
 
 
 # Run elements the run walkers must read: a carriage return, an absolute
-# position tab and a non-breaking hyphen each stand for a character, and a
-# phonetic guide (ruby, such as furigana) holds a word, read in place without
-# the reading printed above it. Each one used to vanish and join the text
-# around it ("line oneline two", "ReportPage 1", "COVID19", "私はへ").
+# position tab, a non-breaking hyphen and a symbol (w:sym, what Word's Insert
+# Symbol writes) each stand for a character, and a phonetic guide (ruby, such
+# as furigana) holds a word, read in place without the reading printed above
+# it. Each one used to vanish and join the text around it ("line oneline two",
+# "ReportPage 1", "COVID19", "50.2 m", "私はへ").
 _CHARACTER_RUN_ELEMENTS = [
     pytest.param(
         "<w:t>line one</w:t><w:cr/><w:t>line two</w:t>", "line one\nline two", id="cr"
@@ -200,6 +201,29 @@ _CHARACTER_RUN_ELEMENTS = [
         "<w:t>COVID</w:t><w:noBreakHyphen/><w:t>19</w:t>",
         "COVID-19",
         id="noBreakHyphen",
+    ),
+    # A Symbol-font w:sym carries the font's own code, F000 + its byte.
+    pytest.param(
+        '<w:t>5</w:t><w:sym w:font="Symbol" w:char="F0B1"/><w:t>0.2 </w:t>'
+        '<w:sym w:font="Symbol" w:char="F06D"/><w:t>m</w:t>',
+        "5±0.2 μm",
+        id="sym-symbol-font",
+    ),
+    # The byte alone, without the F000 offset, names the same character; a
+    # code with no Unicode reading (F060) is dropped.
+    pytest.param(
+        '<w:t>A</w:t><w:sym w:font="Symbol" w:char="00B1"/>'
+        '<w:sym w:font="Symbol" w:char="F060"/><w:t>B</w:t>',
+        "A±B",
+        id="sym-symbol-font-unshifted",
+    ),
+    # Other symbol fonts have their own code pages; Wingdings F0FC and 00FC are
+    # both its check mark, not U+00FC. Their characters stay out.
+    pytest.param(
+        '<w:t>done </w:t><w:sym w:font="Wingdings" w:char="F0FC"/>'
+        '<w:sym w:font="Wingdings" w:char="00FC"/>',
+        "done ",
+        id="sym-other-font",
     ),
     pytest.param(
         "<w:t>私は</w:t><w:ruby><w:rubyPr/>"
@@ -243,6 +267,191 @@ def test_table_cell_keeps_character_run_elements(run_xml: str, expected: str) ->
     para = _p(f"<w:r>{run_xml}</w:r>")
 
     assert extract_paragraph_content_table(para, qn) == expected
+
+
+# --- complex fields, both walkers ---------------------------------------------
+#
+# A complex field is begin, code, separate, result, end, each piece in its own
+# run, so _CHARACTER_RUN_ELEMENTS (one run per row) cannot hold these. A field
+# nested in another field's code shows nothing of its own; only the outer
+# result is shown. Both walkers share fields.nested_field_results, so the table
+# walker takes only the rows that reach its own branches (run, m:oMath,
+# m:oMathPara); the matching rules are pinned through the paragraph walker.
+
+
+def _field(code_runs: str, result_runs: str) -> str:
+    return (
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        f"{code_runs}"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f"{result_runs}"
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+
+
+_PAGE_FIELD = _field(
+    "<w:r><w:instrText> PAGE </w:instrText></w:r>", "<w:r><w:t>1</w:t></w:r>"
+)
+
+_M_OPEN = (
+    '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+)
+
+
+# { IF { REF x } = "x" "one" "many" } whose REF result is the given XML.
+def _if_over(nested_result: str) -> str:
+    return _field(
+        "<w:r><w:instrText> IF </w:instrText></w:r>"
+        + _field("<w:r><w:instrText> REF x </w:instrText></w:r>", nested_result)
+        + '<w:r><w:instrText> = "x" "one" "many" </w:instrText></w:r>',
+        "<w:r><w:t>one</w:t></w:r>",
+    )
+
+
+_FIELD_WALKER_ROWS = [
+    pytest.param(
+        _field(
+            "<w:r><w:instrText> IF </w:instrText></w:r>"
+            + _PAGE_FIELD
+            + '<w:r><w:instrText> = 1 "one" "many" </w:instrText></w:r>',
+            "<w:r><w:t>one</w:t></w:r>",
+        )
+        + "<w:r><w:t> tail</w:t></w:r>",
+        "one tail",
+        id="field-nested-in-code",
+    ),
+    # The nested result may be an inline or a display equation.
+    pytest.param(
+        _if_over(_M_OPEN + "<m:r><m:t>x</m:t></m:r></m:oMath>"),
+        "one",
+        id="field-nested-equation-in-code",
+    ),
+    pytest.param(
+        _if_over(
+            '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            + _M_OPEN
+            + "<m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara>"
+        ),
+        "one",
+        id="field-nested-display-equation-in-code",
+    ),
+]
+
+_FIELD_MATCHING_ROWS = [
+    # A field nested in the result part is part of what Word shows.
+    pytest.param(
+        "<w:r><w:t>See </w:t></w:r>"
+        + _field(
+            '<w:r><w:instrText> HYPERLINK "#x" </w:instrText></w:r>',
+            "<w:r><w:t>page </w:t></w:r>" + _PAGE_FIELD,
+        ),
+        "See page 1",
+        id="field-nested-in-result",
+    ),
+    # The nested result may be a simple field.
+    pytest.param(
+        _field(
+            "<w:r><w:instrText> IF </w:instrText></w:r>"
+            '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+            '<w:r><w:instrText> = 1 "one" "many" </w:instrText></w:r>',
+            "<w:r><w:t>one</w:t></w:r>",
+        ),
+        "one",
+        id="simple-field-nested-in-code",
+    ),
+    # Text sharing a run with a delimiter keeps its own side of it.
+    pytest.param(
+        '<w:r><w:t>p. </w:t><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+        '<w:r><w:fldChar w:fldCharType="separate"/><w:t>1</w:t>'
+        '<w:fldChar w:fldCharType="end"/></w:r>',
+        "p. 1",
+        id="field-delimiters-share-runs",
+    ),
+    # A field left open keeps the text after it.
+    pytest.param(
+        "<w:r><w:t>keep </w:t></w:r>"
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+        "<w:r><w:t>tail</w:t></w:r>",
+        "keep tail",
+        id="field-left-open",
+    ),
+    # A stray end inside a simple field closes nothing: the IF stays open.
+    pytest.param(
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:instrText> IF </w:instrText></w:r>"
+        + _PAGE_FIELD
+        + '<w:fldSimple w:instr=" PAGE ">'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>2</w:t></w:r>'
+        "</w:fldSimple><w:r><w:t> tail</w:t></w:r>",
+        "12 tail",
+        id="field-delimiter-inside-simple-field",
+    ),
+    # Word's last-rendered page break marker is not shown text.
+    pytest.param(
+        _field(
+            "<w:r><w:instrText> IF </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:t>1</w:t><w:fldChar w:fldCharType="end"/>'
+            "<w:lastRenderedPageBreak/></w:r>"
+            '<w:r><w:instrText> = 1 "one" "many" </w:instrText></w:r>',
+            "<w:r><w:t>one</w:t></w:r>",
+        ),
+        "one",
+        id="field-nested-with-page-break-marker",
+    ),
+    # A run holding both the nested result and shown text is kept whole:
+    # leaking "1" is accepted, dropping "one" is not.
+    pytest.param(
+        _field(
+            "<w:r><w:instrText> IF </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            '<w:r><w:t>1</w:t><w:fldChar w:fldCharType="end"/>'
+            '<w:instrText> = 1 "one" "many" </w:instrText>'
+            '<w:fldChar w:fldCharType="separate"/><w:t>one</w:t></w:r>',
+            "",
+        ),
+        "1one",
+        id="run-mixing-nested-result-and-shown-text",
+    ),
+    # A delimiter in a tracked deletion is not part of the final document: a
+    # deleted end must not close the nested field before its result.
+    pytest.param(
+        _field(
+            "<w:r><w:instrText> IF </w:instrText></w:r>"
+            + _field(
+                "<w:r><w:instrText> PAGE </w:instrText></w:r>",
+                '<w:del w:id="1" w:author="a">'
+                '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:del>'
+                "<w:r><w:t>1</w:t></w:r>",
+            )
+            + '<w:r><w:instrText> = 1 "one" "many" </w:instrText></w:r>',
+            "<w:r><w:t>one</w:t></w:r>",
+        )
+        + "<w:r><w:t> tail</w:t></w:r>",
+        "one tail",
+        id="deleted-delimiter-in-field-code",
+    ),
+]
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize(
+    ("runs_xml", "expected"), _FIELD_WALKER_ROWS + _FIELD_MATCHING_ROWS
+)
+def test_paragraph_shows_only_field_results(runs_xml: str, expected: str) -> None:
+    assert extract_paragraph_content(_p(runs_xml), PARAGRAPH_NS) == expected
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize(("runs_xml", "expected"), _FIELD_WALKER_ROWS)
+def test_table_cell_shows_only_field_results(runs_xml: str, expected: str) -> None:
+    assert extract_paragraph_content_table(_p(runs_xml), qn) == expected
 
 
 # --- mc:AlternateContent, both walkers ---------------------------------------
@@ -506,6 +715,47 @@ def test_grid_before_row_keeps_cells_in_their_columns() -> None:
 
 
 @pytest.mark.offline
+@pytest.mark.parametrize(
+    ("grid", "widest_row"),
+    [
+        # Apache POI's createTable() writes no w:tblGrid at all.
+        pytest.param("missing", "gridSpan", id="no-grid"),
+        # pandoc before 2.14 writes <w:tblGrid/> when no column has a width.
+        pytest.param("empty", "gridBefore", id="empty-grid"),
+    ],
+)
+def test_table_without_grid_columns_is_as_wide_as_its_widest_row(
+    grid: str, widest_row: str
+) -> None:
+    """A table without grid columns is as wide as its widest row; reading no
+    columns from the missing grid dropped the whole table."""
+    document = Document()
+    table = _filled_table(document, 2, 3)
+    if widest_row == "gridSpan":
+        # Every row is two cells wide but three grid columns wide; the last
+        # cell, in a content control, counts like a direct one.
+        for row in range(2):
+            table.cell(row, 0).merge(table.cell(row, 1)).text = f"r{row}c0-1"
+        for tr in table._tbl.tr_lst:
+            _wrap(tr.tc_lst[-1], "sdt")
+        expected = [["r0c0-1", "", "r0c2"], ["r1c0-1", "", "r1c2"]]
+    else:
+        # The widest row starts late and sits in custom XML markup.
+        _skip_grid_columns(table.rows[0], after=1)
+        _skip_grid_columns(table.rows[1], before=1)
+        _wrap(table.rows[1]._tr, "customXml")
+        expected = [["r0c0", "r0c1", ""], ["", "r1c1", "r1c2"]]
+    tbl_grid = table._tbl.find(qn("w:tblGrid"))
+    if grid == "missing":
+        table._tbl.remove(tbl_grid)
+    else:
+        for grid_col in list(tbl_grid):
+            tbl_grid.remove(grid_col)
+
+    assert _saved_table_metadata(document)["rows"] == expected
+
+
+@pytest.mark.offline
 def test_vertical_merge_below_grid_before_row() -> None:
     document = Document()
     table = _filled_table(document, 2, 3)
@@ -627,15 +877,23 @@ def _wrap_in_placeholder(element) -> None:
 
 
 @pytest.mark.offline
-def test_placeholder_cell_keeps_its_column_without_text() -> None:
+def test_hidden_cells_keep_their_columns_without_text() -> None:
     document = Document()
     table = _filled_table(document, 2, 3)
     _wrap_in_placeholder(table.rows[0]._tr.tc_lst[1])
+    table.rows[1]._tr.tc_lst[1].get_or_add_tcPr().append(OxmlElement("w:cellDel"))
+    # A deletion in the old properties is not a deletion of the current cell.
+    change = OxmlElement("w:tcPrChange")
+    previous = OxmlElement("w:tcPr")
+    previous.append(OxmlElement("w:cellDel"))
+    change.append(previous)
+    table.rows[1]._tr.tc_lst[2].get_or_add_tcPr().append(change)
 
     result = _saved_table_metadata(document, style_attributes=StyleAttributes())
 
-    assert result["rows"] == [["r0c0", "", "r0c2"], ["r1c0", "r1c1", "r1c2"]]
+    assert result["rows"] == [["r0c0", "", "r0c2"], ["r1c0", "", "r1c2"]]
     assert result["cell_features"][0][1] == ("", None, False)
+    assert result["cell_features"][1][1] == ("", None, False)
 
 
 @pytest.mark.offline

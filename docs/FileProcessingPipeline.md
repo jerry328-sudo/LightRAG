@@ -310,8 +310,8 @@ Supported extensions: `docx` / `md` / `textpack`. How to enable:
 | Element | Extraction behavior | Sidecar |
 | --- | --- | --- |
 | Heading levels | Heading 1–9 (inferred from `pPr/outlineLvl` or the style inheritance chain), feeding the `P` chunking strategy's heading-based splitting | `blocks.jsonl` |
-| Paragraphs | Includes hyperlink text and list auto-numbering; tracked changes keep only the final text (deletions removed); text with a phonetic guide (ruby, such as furigana or pinyin) keeps the annotated word, not the reading printed above it | `blocks.jsonl` |
-| Tables | 2D structure, auto-expanding merged cells (colspan/rowspan) and extracting cross-page repeated headers; rows deleted by tracked changes are left out | `tables.json` |
+| Paragraphs | Includes hyperlink text and list auto-numbering; tracked changes keep only the final text (deletions removed); text with a phonetic guide (ruby, such as furigana or pinyin) keeps the annotated word, not the reading printed above it; a Symbol-font character added with Insert Symbol (`±`, `≤`, `μ`) reads as its Unicode character, while a symbol from another symbol font (Wingdings and the like) is dropped and text typed with the Symbol font applied reads as the letters typed (`a`, not `α`); a field nested in another field's code (`{ IF { PAGE } = 1 "one" "many" }`) shows only the outer field's result, as Word does, except when the outer field's code continues into the next paragraph or one run holds both the nested result and shown text, where the nested result is kept | `blocks.jsonl` |
+| Tables | 2D structure, auto-expanding merged cells (colspan/rowspan) and extracting cross-page repeated headers; rows deleted by tracked changes are left out, and a cell deleted by tracked changes keeps its grid columns empty, so the cells after it stay under their headers (Word, on accepting the deletion, shifts them left instead) | `tables.json` |
 | Images / drawings | Embedded images exported to a resource directory, with placeholders left in the body | `drawings.json` + `<base>.blocks.assets/` |
 | Equations | OMML → LaTeX, distinguishing block-level vs inline | `equations.json` |
 
@@ -670,10 +670,10 @@ Windows are cut at character boundaries of the source (the same `Tokenizer.split
 - **`CHUNK_V_SENTENCE_SPLIT_REGEX`** — str. Default:
 
   ```text
-  (?<=[.?!])\s+|(?<=[。？！])
+  (?<=[.?!])\s+|(?<=[。？！])(?![」』）》】”’)])|(?<=[。？！][」』）》】”’)])(?![」』）》】”’)])|(?<=[。？！][」』）》】”’)]{2})(?![」』）》】”’)])
   ```
 
-  The sentence split fed to LangChain's `SemanticChunker`. The default recognizes English `.?!` (requiring trailing whitespace, so `0.95` survives) and Chinese `。？！` (no whitespace required, matching continuous Chinese text). The env value is the raw regex — no JSON quoting.
+  The sentence split fed to LangChain's `SemanticChunker`. The default recognizes English `.?!` (requiring trailing whitespace, so `0.95` survives) and Chinese `。？！` (no whitespace required, matching continuous Chinese text). One or two closing quotes or brackets right after `。？！` (`”’」』）》】)`) stay with their sentence, so the split comes after them; a run of three keeps the sentence joined to the next one. A straight `"` is not treated as closing, since it opens quotes too. The env value is the raw regex — no JSON quoting.
 
 ##### V's embedding requests
 
@@ -738,7 +738,7 @@ Three layers of semantic guarantee:
     "breakpoint_threshold_type": "percentile",                // percentile | standard_deviation | interquartile | gradient
     "breakpoint_threshold_amount": null,                      // null = LangChain default
     "buffer_size": 1,
-    "sentence_split_regex": "(?<=[.?!])\\s+|(?<=[。？！])"      // default regex handles both English and Chinese sentence-ending punctuation
+    "sentence_split_regex": "(?<=[.?!])\\s+|(?<=[。？！])(?![」』）》】”’)])|(?<=[。？！][」』）》】”’)])(?![」』）》】”’)])|(?<=[。？！][」』）》】”’)]{2})(?![」』）》】”’)])"      // default regex handles both English and Chinese sentence-ending punctuation
                                                               // env/SDK only (CHUNK_V_SENTENCE_SPLIT_REGEX); the REST `chunking.params`
                                                               // object rejects this key with 422 — see GHSA-32jh-39m7-8x84 (ReDoS)
   },
