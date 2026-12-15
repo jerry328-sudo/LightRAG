@@ -51,6 +51,8 @@ ICON_PATH = "/mcp/icon.png"
 OPERATIONS_BY_NAME = {op.name: op for op in OPERATIONS}
 ID_INPUT = {"type": "string", "pattern": r"^[A-Za-z0-9_-]{43}$"}
 QUERY_INPUT = {"type": "string", "minLength": 2, "maxLength": 2048}
+INLINE_PDF_LIMIT = 4_500_000
+PDF_PART_SIZE = 2 * 1024 * 1024
 
 
 def tool_result(data, *, message=None, failed=False, meta=None):
@@ -181,11 +183,18 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
             if all("/documents/{document_id}/original" in spec["paths"] for spec in specs):
                 tool_list.append(tool_descriptor(
                     "get_document_file",
-                    "Retrieve an original archived PDF as binary MCP resource content (up to 12 MiB), not parsed text. "
-                    "Use the knowledge base and document_id from search. Verify client support for binary resources.",
+                    "Retrieve the original archived PDF (up to 12 MiB), not parsed text. Small files are binary "
+                    "MCP resources; a large file returns a transfer manifest. For a manifest, call again with offset=0 "
+                    "and expected_sha256, then use each next_offset with the same expected_sha256 until done. "
+                    "Decode each resource independently, concatenate bytes in offset order, and verify SHA-256.",
                     {"type": "object", "properties": {
                         "kb": KB_INPUT, "document_id": {"type": "string", "pattern": ORIGINAL_ID_PATTERN},
-                    }, "required": ["kb", "document_id"], "additionalProperties": False},
+                        "offset": {"type": "integer", "minimum": 0, "maximum": 12 * 1024 * 1024,
+                                   "description": "Byte offset for a binary part, omit for a small file or manifest."},
+                        "expected_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                                            "description": "Full file SHA-256 from the transfer manifest."},
+                    },
+                        "required": ["kb", "document_id"], "additionalProperties": False},
                 ))
             async with session_manager.run():
                 yield
@@ -288,11 +297,40 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
             if name in ("search", "search_kb"):
                 return await source_search(arguments, token.subject)
             if name == "get_document_file":
+                offset = arguments.get("offset")
+                expected = arguments.get("expected_sha256")
+                if (offset is None) != (expected is None) or (offset is not None and (type(offset) is not int or offset < 0)):
+                    raise GatewayError(400, "Provide a valid byte offset and expected_sha256 together.")
                 metadata, data = await gateway.get_original(arguments["kb"], arguments["document_id"])
-                result = tool_result(metadata, message="Original PDF is attached as binary MCP resource content.")
+                uri = f"kb-original://{metadata['kb']}/{metadata['document_id']}"
+                mime = metadata["mime_type"]
+                message = "Original PDF is attached as binary MCP resource content."
+                if offset is None and len(data) > INLINE_PDF_LIMIT:
+                    return tool_result(
+                        {**metadata, "transfer": "chunked", "done": False, "next_offset": 0,
+                         "chunk_size_bytes": PDF_PART_SIZE},
+                        message="Large original PDF. Fetch binary parts starting at offset 0; provide "
+                                "expected_sha256 from this manifest, and follow next_offset until done.",
+                    )
+                if offset is not None:
+                    if expected != metadata["sha256"]:
+                        raise GatewayError(409, "The PDF does not match expected_sha256. Fetch a new manifest.")
+                    if offset >= len(data):
+                        raise GatewayError(416, "Offset exceeds the file size.")
+                    total = len(data)
+                    data = data[offset:offset + PDF_PART_SIZE]
+                    end = offset + len(data)
+                    metadata = {**metadata, "transfer": "chunked", "offset": offset,
+                                "part_size_bytes": len(data), "next_offset": end if end < total else None,
+                                "done": end == total}
+                    uri += f"?offset={offset}"
+                    mime = "application/octet-stream"
+                    message = "Binary PDF part attached. Decode this part independently before concatenation."
+                else:
+                    metadata = {**metadata, "transfer": "inline", "done": True}
+                result = tool_result(metadata, message=message)
                 result.content.append(types.EmbeddedResource(type="resource", resource=types.BlobResourceContents(
-                    uri=f"kb-original://{metadata['kb']}/{metadata['document_id']}",
-                    mimeType=metadata["mime_type"], blob=base64.b64encode(data).decode("ascii"),
+                    uri=uri, mimeType=mime, blob=base64.b64encode(data).decode("ascii"),
                 )))
                 return result
             if name == "fetch":
