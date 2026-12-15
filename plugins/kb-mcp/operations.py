@@ -77,6 +77,7 @@ OPTIONAL_NON_MCP_OPERATIONS = frozenset({
     ("get", "/workspace"),
     ("get", "/workspace/"),
     ("delete", "/documents/query_cache"),
+    ("get", "/documents/{document_id}/original"),
 })
 
 FILE_INPUT = {

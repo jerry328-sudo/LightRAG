@@ -140,6 +140,7 @@ def main():
     from .content import register_content_route
     from .documents import register_document_routes
     from .images import register_image_route
+    from .original import register_original_route
     from .query import attach_query_document_ids
 
     create_routes = lightrag_server.create_document_routes
@@ -165,6 +166,7 @@ def main():
             register_document_routes(agent_routes, rag)
             register_content_route(agent_routes, rag, doc_manager.input_dir)
             register_image_route(agent_routes, rag, doc_manager.input_dir)
+            register_original_route(agent_routes, rag, doc_manager.input_dir)
             routes.include_router(agent_routes)
         return routes
 

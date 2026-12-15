@@ -3,9 +3,11 @@
 import asyncio
 import base64
 import json
+import hashlib
+import re
 import tempfile
 from pathlib import PurePath
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -16,6 +18,8 @@ KNOWLEDGE_BASES = {
 }
 MAX_UPLOAD = 100 * 1024 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
+MAX_ORIGINAL = 12 * 1024 * 1024
+ORIGINAL_ID_PATTERN = r"^doc-[0-9a-f]{32}$"
 
 
 class GatewayError(Exception):
@@ -101,6 +105,38 @@ class LightRAGGateway:
         if path.startswith("/ui/customization/assets/"):
             return {"content_type": content_type, "data_base64": base64.b64encode(buffer).decode("ascii")}
         raise GatewayError(502, "LightRAG returned an unexpected content type.")
+
+    async def get_original(self, kb, document_id):
+        if kb not in KNOWLEDGE_BASES or not re.fullmatch(ORIGINAL_ID_PATTERN, document_id):
+            raise GatewayError(400, "Invalid knowledge base or document ID.")
+        url = KNOWLEDGE_BASES[kb] + f"/documents/{document_id}/original"
+        data = bytearray()
+        try:
+            async with self.http.stream("GET", url, headers={"X-API-Key": self.keys[kb]}, timeout=20) as reply:
+                errors = {404: "Original PDF not found in this knowledge base.",
+                          409: "Original archive has ambiguous versions.",
+                          413: "Original PDF exceeds the 12 MiB limit.",
+                          415: "Original is not an eligible PDF."}
+                if reply.status_code in errors:
+                    raise GatewayError(reply.status_code, errors[reply.status_code])
+                if reply.status_code != 200 or reply.headers.get("content-type", "").split(";", 1)[0] != "application/pdf":
+                    raise GatewayError(502, "The knowledge base did not return an original PDF.")
+                async for block in reply.aiter_bytes():
+                    if len(data) + len(block) > MAX_ORIGINAL:
+                        raise GatewayError(413, "Original PDF exceeds the 12 MiB limit.")
+                    data.extend(block)
+                sha = hashlib.sha256(data).hexdigest()
+                if not data.startswith(b"%PDF-") or sha != reply.headers.get("x-content-sha256"):
+                    raise GatewayError(502, "The original PDF failed integrity verification.")
+                disposition = reply.headers.get("content-disposition", "")
+                name = unquote(disposition.partition("filename*=UTF-8''")[2]) or document_id + ".pdf"
+        except httpx.TimeoutException as error:
+            raise GatewayError(504, "The original PDF request timed out.") from error
+        except httpx.HTTPError as error:
+            raise GatewayError(502, "The knowledge base is unavailable.") from error
+        name = PurePath(name).name
+        return {"document_id": document_id, "kb": kb, "file_name": name,
+                "mime_type": "application/pdf", "size_bytes": len(data), "sha256": sha}, bytes(data)
 
     async def wait_for_document(self, kb, track_id, options):
         timeout = options.get("wait_timeout_seconds", 15)

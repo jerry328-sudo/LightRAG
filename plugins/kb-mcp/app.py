@@ -1,6 +1,7 @@
 """Streamable HTTP MCP service for the deployed LightRAG instances."""
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -30,7 +31,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 
 from auth import CLAUDE_CALLBACK, OAuthProvider, Records, new_secret
-from gateway import GatewayError, KNOWLEDGE_BASES, LightRAGGateway
+from gateway import GatewayError, KNOWLEDGE_BASES, LightRAGGateway, ORIGINAL_ID_PATTERN
 from operations import ADMIN, KB_INPUT, OPERATIONS, READ, SCOPES, WRITE, SCOPED_DOC_IDS, load_contract, upstream_request
 from web import HEADERS, credentials, page
 
@@ -177,6 +178,15 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
                     "required": ["id"], "additionalProperties": False,
                 }, ADMIN),
             ])
+            if all("/documents/{document_id}/original" in spec["paths"] for spec in specs):
+                tool_list.append(tool_descriptor(
+                    "get_document_file",
+                    "Retrieve an original archived PDF as binary MCP resource content (up to 12 MiB), not parsed text. "
+                    "Use the knowledge base and document_id from search. Verify client support for binary resources.",
+                    {"type": "object", "properties": {
+                        "kb": KB_INPUT, "document_id": {"type": "string", "pattern": ORIGINAL_ID_PATTERN},
+                    }, "required": ["kb", "document_id"], "additionalProperties": False},
+                ))
             async with session_manager.run():
                 yield
 
@@ -238,6 +248,10 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
                 url = origin + "/mcp/source/" + reference
                 metadata = {"kb": kb, "chunk_id": chunk.get("chunk_id")}
                 hit = {"id": reference, "title": title, "url": url}
+                if chunk.get("document_id"):
+                    metadata["document_id"] = chunk["document_id"]
+                    if "kb" in args:
+                        hit["document_id"] = chunk["document_id"]
                 if chunk.get("document_id") and chunk.get("image_id"):
                     image = {"document_id": chunk["document_id"], "image_id": chunk["image_id"]}
                     metadata.update(image)
@@ -273,6 +287,14 @@ def create_app(*, origin, state_path, api_keys, admin_users, upstream_transport=
         try:
             if name in ("search", "search_kb"):
                 return await source_search(arguments, token.subject)
+            if name == "get_document_file":
+                metadata, data = await gateway.get_original(arguments["kb"], arguments["document_id"])
+                result = tool_result(metadata, message="Original PDF is attached as binary MCP resource content.")
+                result.content.append(types.EmbeddedResource(type="resource", resource=types.BlobResourceContents(
+                    uri=f"kb-original://{metadata['kb']}/{metadata['document_id']}",
+                    mimeType=metadata["mime_type"], blob=base64.b64encode(data).decode("ascii"),
+                )))
+                return result
             if name == "fetch":
                 found = records.get("source", arguments["id"])
                 if not found or found["subject"] != token.subject:
