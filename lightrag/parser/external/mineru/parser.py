@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lightrag.constants import MINERU_RAW_DIR_SUFFIX, PARSER_ENGINE_MINERU
+from lightrag.parser.base import ParseContext, ParseResult
+from lightrag.parser.external._common import env_bool
 from lightrag.parser.external._base import ExternalParserBase
 
 if TYPE_CHECKING:
@@ -17,6 +19,13 @@ class MinerUParser(ExternalParserBase):
     engine_name = PARSER_ENGINE_MINERU
     raw_dir_suffix = MINERU_RAW_DIR_SUFFIX
     force_reparse_env = "LIGHTRAG_FORCE_REPARSE_MINERU"
+
+    async def parse(self, ctx: ParseContext) -> ParseResult:
+        if env_bool("LIGHTRAG_MINERU_DOCMIND_FALLBACK", False):
+            from lightrag_docmind.fallback import parse_with_fallback
+
+            return await parse_with_fallback(ctx, super().parse)
+        return await super().parse(ctx)
 
     def is_bundle_valid(
         self,

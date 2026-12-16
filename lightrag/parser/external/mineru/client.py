@@ -20,7 +20,8 @@ import asyncio
 import json
 import os
 import shutil
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -66,6 +67,12 @@ OFFICIAL_FAILED_STATES = {"failed"}
 LOCAL_DONE_STATES = {"completed"}
 LOCAL_FAILED_STATES = {"failed"}
 UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+# Optional task-local observer installed by a fork extension. No polling
+# policies or dependencies on other providers belong in the MinerU client.
+official_poll_observer: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "mineru_official_poll_observer", default=None
+)
 
 
 def _get_by_path(payload: Any, path: str) -> Any:
@@ -334,6 +341,7 @@ class MinerURawClient:
         poll_url = (
             f"{self.official_endpoint}/api/v4/extract-results/batch/{encoded_batch_id}"
         )
+        observe = official_poll_observer.get()
         for _ in range(self.max_polls):
             await asyncio.sleep(self.poll_interval)
             resp = await client.get(poll_url, headers=self._official_headers())
@@ -343,13 +351,16 @@ class MinerURawClient:
             results = _get_by_path(payload, "data.extract_result")
             if isinstance(results, dict):
                 results = [results]
-            if not isinstance(results, list):
-                continue
-
-            selected = _select_official_extract_result(results, upload_name)
+            selected = (
+                _select_official_extract_result(results, upload_name)
+                if isinstance(results, list)
+                else None
+            )
+            state = str((selected or {}).get("state") or "").lower()
+            if observe is not None:
+                observe(state)
             if selected is None:
                 continue
-            state = str(selected.get("state") or "").lower()
             if state in OFFICIAL_DONE_STATES:
                 full_zip_url = str(selected.get("full_zip_url") or "")
                 if not full_zip_url:

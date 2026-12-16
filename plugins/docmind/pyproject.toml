@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lightrag-docmind"
+version = "0.1.0"
+description = "Alibaba Cloud DocMind basic PDF parser for LightRAG"
+requires-python = ">=3.11"
+dependencies = ["lightrag-hku>=1.5.9", "alibabacloud-docmind-api20220711==1.4.15"]
+
+[project.entry-points."lightrag.parsers"]
+docmind = "lightrag_docmind:register"
+
+[tool.setuptools.packages.find]
+include = ["lightrag_docmind"]

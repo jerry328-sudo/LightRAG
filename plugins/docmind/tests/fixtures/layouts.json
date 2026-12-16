@@ -1,0 +1,366 @@
+[
+  {
+    "pageNum": 0,
+    "index": 0,
+    "type": "title",
+    "subType": "none",
+    "text": "DocMind Layout Parity\n",
+    "markdownContent": "# DocMind Layout Parity  \n\n",
+    "pos": [
+      {
+        "x": 122,
+        "y": 101
+      },
+      {
+        "x": 641,
+        "y": 101
+      },
+      {
+        "x": 641,
+        "y": 153
+      },
+      {
+        "x": 122,
+        "y": 153
+      }
+    ]
+  },
+  {
+    "pageNum": 0,
+    "index": 1,
+    "type": "title",
+    "subType": "none",
+    "text": "1. Voltage response during a synthetic pulse\n",
+    "markdownContent": "# 1. Voltage response during a synthetic pulse  \n\n",
+    "pos": [
+      {
+        "x": 122,
+        "y": 182
+      },
+      {
+        "x": 848,
+        "y": 182
+      },
+      {
+        "x": 848,
+        "y": 222
+      },
+      {
+        "x": 122,
+        "y": 222
+      }
+    ]
+  },
+  {
+    "pageNum": 0,
+    "index": 2,
+    "type": "text",
+    "subType": "none",
+    "text": "The waveform in Fig. 1 uses synthetic data. No laboratory records are included.\n",
+    "markdownContent": "The waveform in Fig. 1 uses synthetic data. No laboratory records are included.  \n\n",
+    "pos": [
+      {
+        "x": 119,
+        "y": 251
+      },
+      {
+        "x": 1004,
+        "y": 251
+      },
+      {
+        "x": 1004,
+        "y": 280
+      },
+      {
+        "x": 119,
+        "y": 280
+      }
+    ]
+  },
+  {
+    "pageNum": 0,
+    "index": 3,
+    "type": "figure",
+    "subType": "none",
+    "text": "Voltage (V)\n\nTime (s)\n\n",
+    "markdownContent": "![c8e4b55cf99eccd617984918634e7a5e.jpeg](https://example.invalid/redacted)  \n\n",
+    "pos": [
+      {
+        "x": 184,
+        "y": 405
+      },
+      {
+        "x": 1090,
+        "y": 405
+      },
+      {
+        "x": 1090,
+        "y": 867
+      },
+      {
+        "x": 184,
+        "y": 867
+      }
+    ]
+  },
+  {
+    "pageNum": 0,
+    "index": 4,
+    "type": "figure_name",
+    "subType": "none",
+    "text": "Fig. 1. Simulated discharge voltage during a constant-power pulse.\n",
+    "markdownContent": ">Fig. 1. Simulated discharge voltage during a constant-power pulse.  \n\n",
+    "pos": [
+      {
+        "x": 184,
+        "y": 890
+      },
+      {
+        "x": 916,
+        "y": 890
+      },
+      {
+        "x": 916,
+        "y": 921
+      },
+      {
+        "x": 184,
+        "y": 921
+      }
+    ]
+  },
+  {
+    "pageNum": 0,
+    "index": 5,
+    "type": "figure_note",
+    "subType": "none",
+    "text": "Note: Points were generated for this layout test.\n",
+    "markdownContent": ">Note: Points were generated for this layout test.  \n\n",
+    "pos": [
+      {
+        "x": 184,
+        "y": 929
+      },
+      {
+        "x": 621,
+        "y": 929
+      },
+      {
+        "x": 621,
+        "y": 954
+      },
+      {
+        "x": 184,
+        "y": 954
+      }
+    ]
+  },
+  {
+    "pageNum": 0,
+    "index": 6,
+    "type": "text",
+    "subType": "none",
+    "text": "This paragraph describes the next test and is not part of Fig. 1.\n",
+    "markdownContent": "This paragraph describes the next test and is not part of Fig. 1.  \n\n",
+    "pos": [
+      {
+        "x": 119,
+        "y": 1034
+      },
+      {
+        "x": 819,
+        "y": 1034
+      },
+      {
+        "x": 819,
+        "y": 1063
+      },
+      {
+        "x": 119,
+        "y": 1063
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 0,
+    "type": "title",
+    "subType": "none",
+    "text": "2. Formula and calibration table\n",
+    "markdownContent": "# 2. Formula and calibration table  \n\n",
+    "pos": [
+      {
+        "x": 115,
+        "y": 101
+      },
+      {
+        "x": 812,
+        "y": 101
+      },
+      {
+        "x": 812,
+        "y": 149
+      },
+      {
+        "x": 115,
+        "y": 149
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 1,
+    "type": "text",
+    "subType": "none",
+    "text": "The following energy calculation uses an explicit integration limit.\n",
+    "markdownContent": "The following energy calculation uses an explicit integration limit.  \n\n",
+    "pos": [
+      {
+        "x": 116,
+        "y": 201
+      },
+      {
+        "x": 842,
+        "y": 201
+      },
+      {
+        "x": 842,
+        "y": 234
+      },
+      {
+        "x": 116,
+        "y": 234
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 2,
+    "type": "formula",
+    "subType": "none",
+    "text": "$$E = \\int _ { 0 } ^ { T } V ( t ) \\, I ( t ) \\, d t$$\n",
+    "markdownContent": "$$E = \\int _ { 0 } ^ { T } V ( t ) \\, I ( t ) \\, d t$$  \n\n",
+    "pos": [
+      {
+        "x": 458,
+        "y": 309
+      },
+      {
+        "x": 824,
+        "y": 309
+      },
+      {
+        "x": 824,
+        "y": 372
+      },
+      {
+        "x": 458,
+        "y": 372
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 3,
+    "type": "text",
+    "subType": "none",
+    "text": "(1)\n",
+    "markdownContent": "(1)  \n\n",
+    "pos": [
+      {
+        "x": 1124,
+        "y": 334
+      },
+      {
+        "x": 1159,
+        "y": 334
+      },
+      {
+        "x": 1159,
+        "y": 366
+      },
+      {
+        "x": 1124,
+        "y": 366
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 4,
+    "type": "figure_name",
+    "subType": "none",
+    "text": "Table 1. Synthetic calibration data.\n",
+    "markdownContent": ">Table 1. Synthetic calibration data.  \n\n",
+    "pos": [
+      {
+        "x": 166,
+        "y": 526
+      },
+      {
+        "x": 587,
+        "y": 526
+      },
+      {
+        "x": 587,
+        "y": 558
+      },
+      {
+        "x": 166,
+        "y": 558
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 5,
+    "type": "table",
+    "subType": "none",
+    "text": "| Sample|Measured quantities|Measured quantities|\n| ---|---|---|\n| |Voltage (V)|Current (A)|\n| A|2.05|1.30|\n| B|1.92|1.45|\n",
+    "markdownContent": "| Sample|Measured quantities|Measured quantities|\n| ---|---|---|\n| |Voltage (V)|Current (A)|\n| A|2.05|1.30|\n| B|1.92|1.45|  \n\n",
+    "pos": [
+      {
+        "x": 169,
+        "y": 604
+      },
+      {
+        "x": 1149,
+        "y": 604
+      },
+      {
+        "x": 1149,
+        "y": 854
+      },
+      {
+        "x": 169,
+        "y": 854
+      }
+    ]
+  },
+  {
+    "pageNum": 1,
+    "index": 6,
+    "type": "figure_note",
+    "subType": "none",
+    "text": "Note: A and B are artificial examples.\n",
+    "markdownContent": ">Note: A and B are artificial examples.  \n\n",
+    "pos": [
+      {
+        "x": 166,
+        "y": 875
+      },
+      {
+        "x": 512,
+        "y": 875
+      },
+      {
+        "x": 512,
+        "y": 902
+      },
+      {
+        "x": 166,
+        "y": 902
+      }
+    ]
+  }
+]
