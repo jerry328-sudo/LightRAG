@@ -818,12 +818,36 @@ def test_extract_text_docx_leaves_out_runs_that_are_not_the_paragraph_text():
         f'<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice Requires="w14">'
         f"{_run('CHOICE')}</mc:Choice><mc:Fallback>{_run('FALLBACK')}</mc:Fallback>"
         "</mc:AlternateContent>"
+        # A nested complex field inside the IF's code: its cached PAGE result
+        # (1) is code, not paragraph text; Word shows only the outer result.
+        # The nested field sits under a generic inline container and an
+        # AlternateContent choice, so the hidden set must be threaded through
+        # both recursive walks; the trailing run stays after the outer result.
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:instrText> IF </w:instrText></w:r>"
+        '<w:ins w:id="5" w:author="a">'
+        f'<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice Requires="w14">'
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f"{_run('1')}"
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        f"</mc:Choice><mc:Fallback>{_run('fallback')}</mc:Fallback>"
+        "</mc:AlternateContent>"
+        "</w:ins>"
+        '<w:r><w:instrText> = 1 "one" "many" </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f"{_run('one')}"
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        f"{_run(' tail')}"
     )
 
     def build(document):
         _append_xml(document, f"<w:p {_W_DECL}>{content}</w:p>")
 
-    assert extract_text(_built_docx_bytes(build), "docx") == "NEW PLACE漢CHOICE"
+    assert extract_text(_built_docx_bytes(build), "docx") == (
+        "NEW PLACE漢CHOICEone tail"
+    )
 
 
 @pytest.mark.offline
@@ -1032,7 +1056,9 @@ def test_extract_text_docx_leaves_out_controls_showing_their_placeholder():
     assert extract_text(_built_docx_bytes(build), "docx") == "Name: \nDate: 2024-05-01"
 
 
-def _make_encrypted_pdf_bytes(text: str, *, password: str, algorithm: str) -> bytes:
+def _make_encrypted_pdf_bytes(
+    text: str, *, password: str, algorithm: str, owner_password: str | None = None
+) -> bytes:
     """Build a one-page PDF showing ``text`` and encrypt it with pypdf."""
     from pypdf import PdfReader, PdfWriter
 
@@ -1063,24 +1089,44 @@ def _make_encrypted_pdf_bytes(text: str, *, password: str, algorithm: str) -> by
     )
 
     writer = PdfWriter(clone_from=PdfReader(BytesIO(out.getvalue())))
-    writer.encrypt(user_password=password, algorithm=algorithm)
+    writer.encrypt(
+        user_password=password, owner_password=owner_password, algorithm=algorithm
+    )
     encrypted = BytesIO()
     writer.write(encrypted)
     return encrypted.getvalue()
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("algorithm", ["AES-128", "AES-256"])
-def test_extract_text_pdf_decrypts_aes_encrypted_pdf(algorithm):
+@pytest.mark.parametrize(
+    ("algorithm", "user_password", "owner_password", "supplied", "in_subprocess"),
+    [
+        pytest.param("AES-128", "secret", None, "secret", True, id="AES-128"),
+        pytest.param("AES-256", "secret", None, "secret", True, id="AES-256"),
+        # Permission-only PDF: the empty user password opens it, and a
+        # configured password that matches neither must not displace it. The
+        # password logic lives in pdf_worker.extract, so no child is needed.
+        pytest.param(
+            "AES-128", "", "owner", "unrelated", False, id="empty-user-password"
+        ),
+    ],
+)
+def test_extract_text_pdf_decrypts_aes_encrypted_pdf(
+    algorithm, user_password, owner_password, supplied, in_subprocess, monkeypatch
+):
     # pypdf decrypts AES only through an installed crypto backend
     # (``cryptography``, else ``pycryptodome``); its pure-Python fallback raises
     # DependencyError. LightRAG ships ``cryptography`` for this, so this pins
     # that dropping it breaks encrypted-PDF uploads loudly here, not in prod.
+    monkeypatch.setenv("PDF_EXTRACT_IN_SUBPROCESS", str(in_subprocess).lower())
     file_bytes = _make_encrypted_pdf_bytes(
-        "Encrypted hello", password="secret", algorithm=algorithm
+        "Encrypted hello",
+        password=user_password,
+        owner_password=owner_password,
+        algorithm=algorithm,
     )
 
-    assert "Encrypted hello" in extract_text(file_bytes, "pdf", pdf_password="secret")
+    assert "Encrypted hello" in extract_text(file_bytes, "pdf", pdf_password=supplied)
 
 
 @pytest.mark.offline
