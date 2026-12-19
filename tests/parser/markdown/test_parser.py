@@ -8,9 +8,11 @@ policy.
 
 from __future__ import annotations
 
+import base64
 import codecs
 import http.client
 import io
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import Mock
@@ -36,6 +38,7 @@ from tests.parser.markdown.conftest import PNG_BYTES as _PNG_BYTES
 pytestmark = pytest.mark.offline
 
 _PNG_B64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+_SECOND_PNG_BYTES = base64.b64decode(_PNG_B64.partition(",")[2])
 
 
 def _make_parser() -> NativeMarkdownParser:
@@ -451,21 +454,96 @@ def _write_textpack(path: Path, *, text: str, assets: dict[str, bytes]) -> None:
             zf.writestr(f"assets/{name}", data)
 
 
-def test_textpack_file_reference_resolved(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("destination", "expected_src", "expected_name", "expected_data"),
+    [
+        pytest.param(
+            "assets/pic.png", "assets/pic.png", "pic.png", _PNG_BYTES, id="plain"
+        ),
+        # CommonMark decodes character references in a destination, so these
+        # name R&D.png; reading the literal R&amp;D.png decoy is the old bug.
+        pytest.param(
+            "assets/R&amp;D.png",
+            "assets/R&D.png",
+            "R&D.png",
+            _PNG_BYTES,
+            id="named-entity",
+        ),
+        pytest.param(
+            "assets/R&#x26;D.png",
+            "assets/R&D.png",
+            "R&D.png",
+            _PNG_BYTES,
+            id="numeric-entity",
+        ),
+        pytest.param(
+            "assets/R%26D.png",
+            "assets/R%26D.png",
+            "R&D.png",
+            _PNG_BYTES,
+            id="percent-encoded",
+        ),
+        # Without a semicolon it is no reference: it must stay literal.
+        pytest.param(
+            "assets/R&ampD.png",
+            "assets/R&ampD.png",
+            "R&ampD.png",
+            _SECOND_PNG_BYTES,
+            id="semicolonless-literal",
+        ),
+        # One pass, as CommonMark: ``\&`` is an escaped ``&``, so ``amp;``
+        # after it is no reference. Two passes would read the R&D.png decoy.
+        pytest.param(
+            r"assets/R\&amp;D.png",
+            "assets/R&amp;D.png",
+            "R&amp;D.png",
+            _SECOND_PNG_BYTES,
+            id="backslash-before-entity",
+        ),
+        pytest.param(
+            r"assets/plot\(1\).png",
+            "assets/plot(1).png",
+            "plot(1).png",
+            _PNG_BYTES,
+            id="backslash-escaped-parentheses",
+        ),
+        pytest.param(
+            r"<assets/plot\(1\).png>",
+            "assets/plot(1).png",
+            "plot(1).png",
+            _PNG_BYTES,
+            id="angle-bracket-escaped-parentheses",
+        ),
+    ],
+)
+def test_textpack_file_reference_resolved(
+    tmp_path: Path,
+    destination: str,
+    expected_src: str,
+    expected_name: str,
+    expected_data: bytes,
+):
     pack = tmp_path / "note.textpack"
     _write_textpack(
         pack,
-        text="# Note\n\n![pic](assets/pic.png)\n",
-        assets={"pic.png": _PNG_BYTES},
+        text=f"# Note\n\n![pic]({destination})\n",
+        assets={
+            "pic.png": _PNG_BYTES,
+            "R&D.png": _PNG_BYTES,
+            "R&amp;D.png": _SECOND_PNG_BYTES,
+            "R&ampD.png": _SECOND_PNG_BYTES,
+            "plot(1).png": _PNG_BYTES,
+        },
     )
     p = _make_parser()
-    blocks, warnings, meta = p.extract(
+    _, warnings, meta = p.extract(
         pack, parsed_dir=tmp_path, asset_dir=tmp_path, base_name="note"
     )
-    assert len(meta["md_assets"]) == 1
+    (drawing,) = meta["md_drawings"].values()
     (asset,) = meta["md_assets"].values()
-    assert asset["data"] == _PNG_BYTES
-    assert asset["suggested_name"] == "pic.png"
+    assert drawing["src"] == expected_src
+    assert asset["data"] == expected_data
+    assert asset["suggested_name"] == expected_name
     assert not warnings
 
 
@@ -536,18 +614,48 @@ def test_textpack_oversized_image_is_skipped(tmp_path: Path, monkeypatch):
     assert warnings.get("images_skipped") == 1
 
 
-def test_textpack_traversal_reference_is_skipped(tmp_path: Path):
+@pytest.mark.parametrize(
+    "reference",
+    [
+        pytest.param("../../../etc/passwd", id="parent-traversal"),
+        pytest.param(
+            "assets/&#46;&#46;/secret.png", id="entity-encoded-parent-traversal"
+        ),
+        pytest.param(
+            r"assets\/..\/secret.png", id="backslash-escaped-parent-traversal"
+        ),
+        # A backslash that is no Markdown escape stays literal and must hit
+        # the unsafe-path guard; dropping it or reading it as ``/`` would
+        # read assets/file.png, assets/(1).png or C:/Users/plot.png.
+        pytest.param(r"assets/\file.png", id="backslash-before-letter"),
+        pytest.param(r"C:\Users\plot.png", id="windows-absolute-path"),
+        pytest.param(r"assets/\\(1).png", id="escaped-backslash-before-paren"),
+        # A bare-source fallback that ends in ``>`` is no angle destination:
+        # it must not be stripped and decoded into assets/a>b>c.png.
+        pytest.param(r"<assets/a\>b>c.png>", id="malformed-angle-fallback"),
+    ],
+)
+def test_textpack_unsafe_reference_is_skipped(tmp_path: Path, reference: str):
     pack = tmp_path / "evil.textpack"
-    _write_textpack(
-        pack,
-        text="# Evil\n\n![x](../../../etc/passwd)\n",
-        assets={"pic.png": _PNG_BYTES},
-    )
+    # Every file below is a target some wrong decoding of a reference reads,
+    # e.g. secret.png for an entity-encoded ``assets/../secret.png``: each
+    # reference must be rejected by the path checks, not read.
+    with zipfile.ZipFile(pack, "w") as zf:
+        zf.writestr("text.markdown", f"# Evil\n\n![x]({reference})\n")
+        zf.writestr("secret.png", _PNG_BYTES)
+        zf.writestr("assets/pic.png", _PNG_BYTES)
+        zf.writestr("assets/file.png", _PNG_BYTES)
+        zf.writestr("assets/(1).png", _PNG_BYTES)
+        zf.writestr("assets/a>b>c.png", _PNG_BYTES)
+        if sys.platform != "win32":
+            # Windows' zip guard refuses a drive-qualified member outright.
+            zf.writestr("C:/Users/plot.png", _PNG_BYTES)
     p = _make_parser()
     _, warnings, meta = p.extract(
         pack, parsed_dir=tmp_path, asset_dir=tmp_path, base_name="evil"
     )
     assert meta["md_drawings"] == {}
+    assert meta["md_assets"] == {}
     assert warnings.get("images_skipped") == 1
 
 
